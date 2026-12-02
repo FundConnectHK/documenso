@@ -1,5 +1,7 @@
 import { type RefObject, useEffect } from 'react';
 
+const scrollToPageAttribute = 'data-scroll-to-page';
+
 /**
  * Watch for `data-scroll-to-page` attribute changes on a container element.
  *
@@ -12,35 +14,38 @@ import { type RefObject, useEffect } from 'react';
 export const useScrollToPage = (
   contentRef: RefObject<HTMLElement | null>,
   scrollToItem: (index: number) => void,
+  isReady: boolean,
 ) => {
   useEffect(() => {
-    const el = contentRef.current;
+    const content = contentRef.current;
 
-    if (!el) {
+    if (!content || !isReady) {
       return;
     }
 
-    const observer = new MutationObserver((mutations) => {
-      for (const mutation of mutations) {
-        if (mutation.type === 'attributes' && mutation.attributeName === 'data-scroll-to-page') {
-          const raw = el.getAttribute('data-scroll-to-page');
+    const scrollToRequestedPage = () => {
+      const requestedPage = content.getAttribute(scrollToPageAttribute);
 
-          if (raw) {
-            const pageNumber = parseInt(raw, 10);
-
-            if (!isNaN(pageNumber) && pageNumber >= 1) {
-              // Pages are 1-indexed, virtual list items are 0-indexed.
-              scrollToItem(pageNumber - 1);
-            }
-
-            el.removeAttribute('data-scroll-to-page');
-          }
-        }
+      if (requestedPage === null) {
+        return;
       }
-    });
 
-    observer.observe(el, { attributes: true, attributeFilter: ['data-scroll-to-page'] });
+      content.removeAttribute(scrollToPageAttribute);
+
+      const pageNumber = Number.parseInt(requestedPage, 10);
+
+      if (pageNumber >= 1) {
+        // Pages are 1-indexed, virtual list items are 0-indexed.
+        scrollToItem(pageNumber - 1);
+      }
+    };
+
+    const observer = new MutationObserver(scrollToRequestedPage);
+    observer.observe(content, { attributes: true, attributeFilter: [scrollToPageAttribute] });
+
+    // Handle a request that arrived before the virtual list had measured its width.
+    scrollToRequestedPage();
 
     return () => observer.disconnect();
-  }, [contentRef, scrollToItem]);
+  }, [contentRef, scrollToItem, isReady]);
 };

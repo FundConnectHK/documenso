@@ -2,17 +2,20 @@ import { sValidator } from '@hono/standard-validator';
 import type { Prisma } from '@prisma/client';
 import { Hono } from 'hono';
 
-import { getOptionalSession } from '@documenso/auth/server/lib/utils/get-session';
 import { APP_DOCUMENT_UPLOAD_SIZE_LIMIT } from '@documenso/lib/constants/app';
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
-import { verifyEmbeddingPresignToken } from '@documenso/lib/server-only/embedding-presign/verify-embedding-presign-token';
-import { getTeamById } from '@documenso/lib/server-only/team/get-team';
 import { putNormalizedPdfFileServerSide } from '@documenso/lib/universal/upload/put-file.server';
 import { getPresignPostUrl } from '@documenso/lib/universal/upload/server-actions';
 import { prisma } from '@documenso/prisma';
 
 import type { HonoEnv } from '../../router';
-import { handleEnvelopeItemFileRequest } from './files.helpers';
+import {
+  canAccessTokenEnvelopePdf,
+  canAccessWorkspaceEnvelopeFile,
+  envelopeFileAccessSelection,
+  getWorkspaceFileIdentity,
+  handleEnvelopeItemFileRequest,
+} from './files.helpers';
 import {
   type TGetPresignedPostUrlResponse,
   ZGetEnvelopeItemFileDownloadRequestParamsSchema,
@@ -75,29 +78,20 @@ export const filesRoute = new Hono<HonoEnv>()
     sValidator('query', ZGetEnvelopeItemFileRequestQuerySchema),
     async (c) => {
       const { envelopeId, envelopeItemId } = c.req.valid('param');
-      const { token } = c.req.query();
+      const { token } = c.req.valid('query');
 
-      const session = await getOptionalSession(c);
+      const identity = await getWorkspaceFileIdentity(c, token);
 
-      let userId = session.user?.id;
-
-      if (token) {
-        const presignToken = await verifyEmbeddingPresignToken({
-          token,
-        }).catch(() => undefined);
-
-        userId = presignToken?.userId;
-      }
-
-      if (!userId) {
-        return c.json({ error: 'Unauthorized' }, 401);
+      if (!identity) {
+        return c.json({ error: 'Not found' }, 404);
       }
 
       const envelope = await prisma.envelope.findFirst({
         where: {
           id: envelopeId,
         },
-        include: {
+        select: {
+          ...envelopeFileAccessSelection,
           envelopeItems: {
             where: {
               id: envelopeItemId,
@@ -109,30 +103,14 @@ export const filesRoute = new Hono<HonoEnv>()
         },
       });
 
-      if (!envelope) {
-        return c.json({ error: 'Envelope not found' }, 404);
+      if (!envelope || !(await canAccessWorkspaceEnvelopeFile(identity, envelope))) {
+        return c.json({ error: 'Not found' }, 404);
       }
 
       const [envelopeItem] = envelope.envelopeItems;
 
       if (!envelopeItem) {
         return c.json({ error: 'Envelope item not found' }, 404);
-      }
-
-      const team = await getTeamById({
-        userId: userId,
-        teamId: envelope.teamId,
-      }).catch((error) => {
-        console.error(error);
-
-        return null;
-      });
-
-      if (!team) {
-        return c.json(
-          { error: 'User does not have access to the team that this envelope is associated with' },
-          403,
-        );
       }
 
       if (!envelopeItem.documentData) {
@@ -154,12 +132,18 @@ export const filesRoute = new Hono<HonoEnv>()
     sValidator('param', ZGetEnvelopeItemFileDownloadRequestParamsSchema),
     async (c) => {
       const { envelopeId, envelopeItemId, version } = c.req.valid('param');
+      const identity = await getWorkspaceFileIdentity(c);
+
+      if (!identity) {
+        return c.json({ error: 'Not found' }, 404);
+      }
 
       const envelope = await prisma.envelope.findFirst({
         where: {
           id: envelopeId,
         },
-        include: {
+        select: {
+          ...envelopeFileAccessSelection,
           envelopeItems: {
             where: {
               id: envelopeItemId,
@@ -171,8 +155,8 @@ export const filesRoute = new Hono<HonoEnv>()
         },
       });
 
-      if (!envelope) {
-        return c.json({ error: 'Envelope not found' }, 404);
+      if (!envelope || !(await canAccessWorkspaceEnvelopeFile(identity, envelope))) {
+        return c.json({ error: 'Not found' }, 404);
       }
 
       const [envelopeItem] = envelope.envelopeItems;
@@ -224,7 +208,7 @@ export const filesRoute = new Hono<HonoEnv>()
       const envelopeItem = await prisma.envelopeItem.findUnique({
         where: envelopeWhereQuery,
         include: {
-          envelope: true,
+          envelope: { include: { recipients: { where: { token } } } },
           documentData: true,
         },
       });
@@ -233,7 +217,10 @@ export const filesRoute = new Hono<HonoEnv>()
         return c.json({ error: 'Envelope item not found' }, 404);
       }
 
-      if (!envelopeItem.documentData) {
+      if (
+        !envelopeItem.documentData ||
+        !(await canAccessTokenEnvelopePdf({ context: c, envelope: envelopeItem.envelope, token }))
+      ) {
         return c.json({ error: 'Document data not found' }, 404);
       }
 
@@ -276,7 +263,7 @@ export const filesRoute = new Hono<HonoEnv>()
       const envelopeItem = await prisma.envelopeItem.findUnique({
         where: envelopeWhereQuery,
         include: {
-          envelope: true,
+          envelope: { include: { recipients: { where: { token } } } },
           documentData: true,
         },
       });
@@ -285,7 +272,15 @@ export const filesRoute = new Hono<HonoEnv>()
         return c.json({ error: 'Envelope item not found' }, 404);
       }
 
-      if (!envelopeItem.documentData) {
+      if (
+        !envelopeItem.documentData ||
+        !(await canAccessTokenEnvelopePdf({
+          context: c,
+          envelope: envelopeItem.envelope,
+          token,
+          requireCompleted: version === 'signed',
+        }))
+      ) {
         return c.json({ error: 'Document data not found' }, 404);
       }
 

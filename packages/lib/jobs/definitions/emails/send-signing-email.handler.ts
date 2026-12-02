@@ -12,6 +12,7 @@ import {
 
 import { mailer } from '@documenso/email/mailer';
 import DocumentInviteEmailTemplate from '@documenso/email/templates/document-invite';
+import { ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '@documenso/lib/constants/onboarding';
 import { isRecipientEmailValidForSending } from '@documenso/lib/utils/recipients';
 import { prisma } from '@documenso/prisma';
 
@@ -90,7 +91,18 @@ export const run = async ({
     envelope.documentMeta,
   ).recipientSigningRequest;
 
-  if (!isRecipientSigningRequestEmailEnabled) {
+  const isOnboardingInvitation =
+    payload.forceOnboardingInvite === true &&
+    ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(envelope.externalId ?? '');
+  if (
+    isOnboardingInvitation &&
+    (recipient.envelopeId !== envelope.id ||
+      recipient.sendStatus === SendStatus.SENT ||
+      envelope.signingRevokedAt)
+  ) {
+    return;
+  }
+  if (!isRecipientSigningRequestEmailEnabled && !isOnboardingInvitation) {
     return;
   }
 
