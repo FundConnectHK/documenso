@@ -54,6 +54,7 @@ export type SendDocumentOptions = {
   userId: number;
   teamId: number;
   sendEmail?: boolean;
+  forceOnboardingInvite?: boolean;
   requestMetadata: ApiRequestMetadata;
 };
 
@@ -62,6 +63,7 @@ export const sendDocument = async ({
   userId,
   teamId,
   sendEmail,
+  forceOnboardingInvite,
   requestMetadata,
 }: SendDocumentOptions) => {
   const { envelopeWhereInput } = await getEnvelopeWhereInput({
@@ -322,7 +324,11 @@ export const sendDocument = async ({
   // Only send email if one of the following is true:
   // - It is explicitly set
   // - The email is enabled for signing requests AND sendEmail is undefined
-  if (sendEmail || (isRecipientSigningRequestEmailEnabled && sendEmail === undefined)) {
+  if (
+    forceOnboardingInvite ||
+    sendEmail ||
+    (isRecipientSigningRequestEmailEnabled && sendEmail === undefined)
+  ) {
     await Promise.all(
       recipientsToNotify.map(async (recipient) => {
         if (recipient.sendStatus === SendStatus.SENT || recipient.role === RecipientRole.CC) {
@@ -335,6 +341,7 @@ export const sendDocument = async ({
             userId,
             documentId: legacyDocumentId,
             recipientId: recipient.id,
+            ...(forceOnboardingInvite && { forceOnboardingInvite: true }),
             requestMetadata: requestMetadata?.requestMetadata,
           },
         });

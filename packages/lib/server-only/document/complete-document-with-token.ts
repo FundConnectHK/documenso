@@ -2,17 +2,22 @@ import {
   DocumentSigningOrder,
   DocumentStatus,
   EnvelopeType,
+  type Field,
   FieldType,
   RecipientRole,
   SendStatus,
   SigningStatus,
   WebhookTriggerEvents,
 } from '@prisma/client';
+import { DateTime } from 'luxon';
 
+import { DEFAULT_DOCUMENT_DATE_FORMAT } from '@documenso/lib/constants/date-formats';
+import { DEFAULT_DOCUMENT_TIME_ZONE } from '@documenso/lib/constants/time-zones';
 import {
   DOCUMENT_AUDIT_LOG_TYPE,
   RECIPIENT_DIFF_TYPE,
 } from '@documenso/lib/types/document-audit-logs';
+import { ZTextFieldMeta } from '@documenso/lib/types/field-meta';
 import type { RequestMetadata } from '@documenso/lib/universal/extract-request-metadata';
 import {
   fieldsContainUnsignedRequiredField,
@@ -38,6 +43,21 @@ import { triggerWebhook } from '../webhooks/trigger/trigger-webhook';
 import { isRecipientAuthorized } from './is-recipient-authorized';
 import { sendPendingEmail } from './send-pending-email';
 import { withLockedSigningSession } from './with-locked-signing-session';
+
+const assertRequiredSigningFields = (fields: Field[], recipientId: number) => {
+  if (!fieldsContainUnsignedRequiredField(fields)) return;
+
+  const unsignedFieldLabels = fields
+    .filter(isFieldUnsignedAndRequired)
+    .map((field) => field.customText || field.type)
+    .filter(Boolean);
+
+  throw new AppError(AppErrorCode.UNSIGNED_FIELDS, {
+    message: `Recipient ${recipientId} has unsigned fields`,
+    userMessage: unsignedFieldLabels.length > 0 ? unsignedFieldLabels.join(', ') : undefined,
+    statusCode: 400,
+  });
+};
 
 export type CompleteDocumentWithTokenOptions = {
   token: string;
@@ -124,25 +144,9 @@ export const completeDocumentWithToken = async ({
     }
   }
 
-  const fields = await prisma.field.findMany({
-    where: {
-      envelopeId: envelope.id,
-      recipientId: recipient.id,
-    },
-  });
-
-  if (fieldsContainUnsignedRequiredField(fields)) {
-    const unsignedFieldLabels = fields
-      .filter(isFieldUnsignedAndRequired)
-      .map((f) => f.customText || f.type)
-      .filter(Boolean);
-
-    throw new AppError(AppErrorCode.UNSIGNED_FIELDS, {
-      message: `Recipient ${recipient.id} has unsigned fields`,
-      userMessage: unsignedFieldLabels.length > 0 ? unsignedFieldLabels.join(', ') : undefined,
-      statusCode: 400,
-    });
-  }
+  const signingFieldScope = { envelopeId: envelope.id, recipientId: recipient.id };
+  const fields = await prisma.field.findMany({ where: signingFieldScope });
+  assertRequiredSigningFields(fields, recipient.id);
 
   let recipientName = recipient.name;
   let recipientEmail = recipient.email;
@@ -234,13 +238,50 @@ export const completeDocumentWithToken = async ({
   await withLockedSigningSession(
     { envelopeId: envelope.id, recipientId: recipient.id, token },
     async (tx) => {
+      // Field insertion and removal acquire the same signing lock.
+      const lockedFields = await tx.field.findMany({ where: signingFieldScope });
+      assertRequiredSigningFields(lockedFields, recipient.id);
+      const signedAt = new Date();
+
+      // Tianlong's company signature is already on the source PDF. The applicant signs last.
+      if (
+        recipient.role === RecipientRole.SIGNER &&
+        envelope.externalId?.startsWith('service-core-tianlong-individual-')
+      ) {
+        const effectiveDates = lockedFields.filter((field) => {
+          if (field.type !== FieldType.TEXT) return false;
+          const meta = ZTextFieldMeta.safeParse(field.fieldMeta);
+          return (
+            meta.success &&
+            meta.data.readOnly === true &&
+            meta.data.label?.trim() === '協議生效日期'
+          );
+        });
+        const signingDates = lockedFields.filter((field) => field.type === FieldType.DATE);
+
+        if (effectiveDates.length !== 1 || signingDates.length !== 1) {
+          throw new AppError(AppErrorCode.INVALID_REQUEST, {
+            message: 'The personal appointment template is missing its completion date fields',
+          });
+        }
+
+        const date = DateTime.fromJSDate(signedAt)
+          .setZone(envelope.documentMeta?.timezone ?? DEFAULT_DOCUMENT_TIME_ZONE)
+          .toFormat(envelope.documentMeta?.dateFormat ?? DEFAULT_DOCUMENT_DATE_FORMAT);
+
+        await tx.field.updateMany({
+          where: { id: { in: [effectiveDates[0].id, signingDates[0].id] } },
+          data: { customText: date, inserted: true },
+        });
+      }
+
       await tx.recipient.update({
         where: {
           id: recipient.id,
         },
         data: {
           signingStatus: SigningStatus.SIGNED,
-          signedAt: new Date(),
+          signedAt,
           name: recipientName,
           email: recipientEmail,
         },
