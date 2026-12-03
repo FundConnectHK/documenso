@@ -9,6 +9,10 @@ import type { Route } from './+types/download.$itemId';
 
 export async function loader({ params, request }: Route.LoaderArgs) {
   const { token, itemId } = params;
+  if (!token || !itemId) {
+    throw new Response('Not Found', { status: 404 });
+  }
+
   const { user } = await getOptionalSession(request);
   const document = await getDocumentAndSenderByToken({ token, userId: user?.id }).catch(() => null);
 
