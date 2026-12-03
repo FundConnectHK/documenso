@@ -3,15 +3,21 @@ import { createElement } from 'react';
 import { msg } from '@lingui/core/macro';
 import {
   DocumentSource,
+  DocumentSigningOrder,
   DocumentStatus,
   EnvelopeType,
   OrganisationType,
   RecipientRole,
   SendStatus,
+  SigningStatus,
 } from '@prisma/client';
 
 import { mailer } from '@documenso/email/mailer';
 import DocumentInviteEmailTemplate from '@documenso/email/templates/document-invite';
+import {
+  FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN,
+  ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN,
+} from '@documenso/lib/constants/onboarding';
 import { isRecipientEmailValidForSending } from '@documenso/lib/utils/recipients';
 import { prisma } from '@documenso/prisma';
 
@@ -90,7 +96,25 @@ export const run = async ({
     envelope.documentMeta,
   ).recipientSigningRequest;
 
-  if (!isRecipientSigningRequestEmailEnabled) {
+  const isOnboardingDocument = ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(envelope.externalId ?? '');
+  const isOnboardingInvitation = payload.forceOnboardingInvite === true && isOnboardingDocument;
+  const isFormalOnboarding = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(
+    envelope.externalId ?? '',
+  );
+  if (
+    isOnboardingInvitation &&
+    (recipient.envelopeId !== envelope.id ||
+      recipient.sendStatus === SendStatus.SENT ||
+      envelope.signingRevokedAt ||
+      envelope.deletedAt)
+  ) {
+    return;
+  }
+  if (!isRecipientSigningRequestEmailEnabled && !isOnboardingInvitation) {
+    return;
+  }
+  const canSendEmail = isRecipientEmailValidForSending(recipient);
+  if (isOnboardingDocument && !canSendEmail) {
     return;
   }
 
@@ -179,32 +203,103 @@ export const run = async ({
     includeSenderDetails: settings.includeSenderDetails,
   });
 
-  if (isRecipientEmailValidForSending(recipient)) {
-    await io.runTask('send-signing-email', async () => {
-      const [html, text] = await Promise.all([
-        renderEmailWithI18N(template, { lang: emailLanguage, branding }),
-        renderEmailWithI18N(template, {
-          lang: emailLanguage,
-          branding,
-          plainText: true,
-        }),
-      ]);
+  const sendSigningEmail = async () => {
+    const [html, text] = await Promise.all([
+      renderEmailWithI18N(template, { lang: emailLanguage, branding }),
+      renderEmailWithI18N(template, {
+        lang: emailLanguage,
+        branding,
+        plainText: true,
+      }),
+    ]);
 
-      await mailer.sendMail({
-        to: {
-          name: recipient.name,
-          address: recipient.email,
-        },
-        from: senderEmail,
-        replyTo: replyToEmail,
-        subject: renderCustomEmailTemplate(
-          documentMeta?.subject || emailSubject,
-          customEmailTemplate,
-        ),
-        html,
-        text,
-      });
+    await mailer.sendMail({
+      to: {
+        name: recipient.name,
+        address: recipient.email,
+      },
+      from: senderEmail,
+      replyTo: replyToEmail,
+      subject: renderCustomEmailTemplate(documentMeta?.subject || emailSubject, customEmailTemplate),
+      html,
+      text,
     });
+  };
+
+  const auditLog = createDocumentAuditLogData({
+    type: DOCUMENT_AUDIT_LOG_TYPE.EMAIL_SENT,
+    envelopeId: envelope.id,
+    user,
+    requestMetadata,
+    data: {
+      emailType: recipientEmailType,
+      recipientId: recipient.id,
+      recipientName: recipient.name,
+      recipientEmail: recipient.email,
+      recipientRole: recipient.role,
+      isResending: false,
+    },
+  });
+
+  if (isFormalOnboarding) {
+    const delivered = await io.runTask('deliver-formal-onboarding-invitation', async () => {
+      return await prisma.$transaction(
+        async (tx) => {
+          // The completion handler and a distribution retry can enqueue together.
+          // Serialize delivery for this recipient, then re-read the signing order.
+          await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(742811175, ${recipient.id}::int)`;
+
+          const current = await tx.envelope.findUnique({
+            where: { id: envelope.id },
+            include: {
+              documentMeta: true,
+              recipients: { orderBy: [{ signingOrder: 'asc' }, { id: 'asc' }] },
+            },
+          });
+          const next = current?.recipients.find(
+            (signer) => signer.signingStatus !== SigningStatus.SIGNED,
+          );
+          if (
+            !current ||
+            current.externalId !== envelope.externalId ||
+            current.deletedAt ||
+            current.signingRevokedAt ||
+            current.status !== DocumentStatus.PENDING ||
+            current.documentMeta?.signingOrder !== DocumentSigningOrder.SEQUENTIAL ||
+            next?.id !== recipient.id ||
+            next.role !== RecipientRole.SIGNER ||
+            next.signingStatus !== SigningStatus.NOT_SIGNED ||
+            next.sendStatus === SendStatus.SENT ||
+            next.documentDeletedAt ||
+            (next.expiresAt && next.expiresAt <= new Date()) ||
+            next.email !== recipient.email ||
+            next.token !== recipient.token ||
+            !isRecipientEmailValidForSending(next)
+          ) {
+            return false;
+          }
+
+          await sendSigningEmail();
+          await tx.recipient.update({
+            where: { id: recipient.id },
+            data: { sendStatus: SendStatus.SENT },
+          });
+          return true;
+        },
+        { timeout: 30_000 },
+      );
+    });
+
+    if (delivered) {
+      await io.runTask('store-audit-log', async () => {
+        await prisma.documentAuditLog.create({ data: auditLog });
+      });
+    }
+    return;
+  }
+
+  if (canSendEmail) {
+    await io.runTask('send-signing-email', sendSigningEmail);
   }
 
   await io.runTask('update-recipient', async () => {
@@ -219,21 +314,6 @@ export const run = async ({
   });
 
   await io.runTask('store-audit-log', async () => {
-    await prisma.documentAuditLog.create({
-      data: createDocumentAuditLogData({
-        type: DOCUMENT_AUDIT_LOG_TYPE.EMAIL_SENT,
-        envelopeId: envelope.id,
-        user,
-        requestMetadata,
-        data: {
-          emailType: recipientEmailType,
-          recipientId: recipient.id,
-          recipientName: recipient.name,
-          recipientEmail: recipient.email,
-          recipientRole: recipient.role,
-          isResending: false,
-        },
-      }),
-    });
+    await prisma.documentAuditLog.create({ data: auditLog });
   });
 };

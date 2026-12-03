@@ -1,5 +1,7 @@
-import type { DocumentDistributionMethod, DocumentSigningOrder, Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import {
+  DocumentDistributionMethod,
+  DocumentSigningOrder,
   DocumentSource,
   EnvelopeType,
   type Field,
@@ -16,9 +18,15 @@ import { match } from 'ts-pattern';
 
 import { nanoid, prefixedId } from '@documenso/lib/universal/id';
 import { prisma } from '@documenso/prisma';
+import { isSignatureFieldType } from '@documenso/prisma/guards/is-signature-field';
 
 import { DEFAULT_DOCUMENT_DATE_FORMAT } from '../../constants/date-formats';
 import type { SupportedLanguageCodes } from '../../constants/i18n';
+import {
+  FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN,
+  ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN,
+  PERSONAL_ONBOARDING_EFFECTIVE_DATE_LABEL,
+} from '../../constants/onboarding';
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import { DOCUMENT_AUDIT_LOG_TYPE } from '../../types/document-audit-logs';
 import { ZRecipientAuthOptionsSchema } from '../../types/document-auth';
@@ -33,10 +41,12 @@ import type {
 } from '../../types/field-meta';
 import {
   ZCheckboxFieldMeta,
+  ZDateFieldMeta,
   ZDropdownFieldMeta,
   ZFieldMetaSchema,
   ZRadioFieldMeta,
   ZSignatureFieldMeta,
+  ZTextFieldMeta,
 } from '../../types/field-meta';
 import {
   ZWebhookDocumentSchema,
@@ -56,6 +66,7 @@ import type { EnvelopeIdOptions } from '../../utils/envelope';
 import { mapSecondaryIdToTemplateId } from '../../utils/envelope';
 import { toCheckboxCustomText, toRadioCustomText } from '../../utils/fields';
 import { buildTeamWhereQuery } from '../../utils/teams';
+import { hasOnboardingIntentSigningAccess } from '../document/onboarding-intent-signing';
 import { getEnvelopeWhereInput } from '../envelope/get-envelope-by-id';
 import { incrementDocumentId } from '../envelope/increment-id';
 import { getTeamSettings } from '../team/get-team-settings';
@@ -77,6 +88,7 @@ type FieldToCreatePayload = Omit<Field, 'id' | 'secondaryId' | 'fieldMeta'> & {
 export type CreateDocumentFromTemplateOptions = {
   id: EnvelopeIdOptions;
   externalId?: string | null;
+  envelopeId?: string;
   userId: number;
   teamId: number;
   recipients: {
@@ -326,6 +338,7 @@ const getUpdatedFieldMeta = (field: Field, prefillField?: TFieldMetaPrefillField
 export const createDocumentFromTemplate = async ({
   id,
   externalId,
+  envelopeId,
   userId,
   teamId,
   recipients,
@@ -429,97 +442,175 @@ export const createDocumentFromTemplate = async ({
     };
   });
 
+  if (
+    ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN.test(externalId ?? '') &&
+    (finalRecipients.length !== 1 ||
+      !hasOnboardingIntentSigningAccess(
+        { authOptions: template.authOptions, externalId: externalId ?? null },
+        finalRecipients[0],
+      ))
+  ) {
+    throw new AppError(AppErrorCode.INVALID_REQUEST, {
+      message:
+        'Onboarding intent template requires one signer with the configured email signing mode',
+    });
+  }
+
+  const formalKind = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.exec(externalId ?? '')?.[1];
+  if (formalKind) {
+    const signingOrder = override?.signingOrder ?? template.documentMeta?.signingOrder;
+    const distributionMethod =
+      override?.distributionMethod ?? template.documentMeta?.distributionMethod;
+    const order = finalRecipients.map((recipient) => recipient.signingOrder).sort();
+
+    if (
+      recipients.length !== 2 ||
+      finalRecipients.length !== 2 ||
+      new Set(recipients.map((recipient) => recipient.id)).size !== 2 ||
+      new Set(recipients.map((recipient) => recipient.email.trim().toLowerCase())).size !== 2 ||
+      order[0] !== 1 ||
+      order[1] !== 2 ||
+      signingOrder !== DocumentSigningOrder.SEQUENTIAL ||
+      distributionMethod !== DocumentDistributionMethod.EMAIL ||
+      finalRecipients.some(
+        (recipient) =>
+          recipient.role !== RecipientRole.SIGNER ||
+          !recipient.fields.some((field) => isSignatureFieldType(field.type)),
+      )
+    ) {
+      throw new AppError(AppErrorCode.INVALID_REQUEST, {
+        message: 'Formal onboarding requires two distinct, ordered email signers',
+      });
+    }
+  }
+
+  if (formalKind === 'personal') {
+    const applicantFields =
+      finalRecipients.find(({ signingOrder }) => signingOrder === 1)?.fields ?? [];
+    const eachSignerHasRequiredDate = finalRecipients.every(({ fields }) => {
+      const dates = fields.filter((field) => field.type === FieldType.DATE);
+      const meta = ZDateFieldMeta.safeParse(dates[0]?.fieldMeta);
+
+      return dates.length === 1 && meta.success && meta.data.required && !meta.data.readOnly;
+    });
+    const effectiveDates = applicantFields.filter((field) => {
+      if (field.type !== FieldType.TEXT) return false;
+      const meta = ZTextFieldMeta.safeParse(field.fieldMeta);
+      return (
+        meta.success &&
+        meta.data.readOnly === true &&
+        meta.data.required === false &&
+        meta.data.label?.trim() === PERSONAL_ONBOARDING_EFFECTIVE_DATE_LABEL
+      );
+    });
+    if (!eachSignerHasRequiredDate || effectiveDates.length !== 1) {
+      throw new AppError(AppErrorCode.INVALID_REQUEST, {
+        message:
+          'Formal personal onboarding requires an editable signing date for each signer and a read-only effective date',
+      });
+    }
+  }
+
   // Key = original envelope item ID
   // Value = duplicated envelope item ID.
   const oldEnvelopeItemToNewEnvelopeItemIdMap: Record<string, string> = {};
 
   // Duplicate the envelope item data.
   // Note: This is duplicated in createDocumentFromDirectTemplate
-  const envelopeItemsToCreate = await Promise.all(
-    template.envelopeItems.map(async (item, i) => {
-      let documentDataIdToDuplicate = item.documentDataId;
+  const duplicateEnvelopeItems = async (database: Pick<typeof prisma, 'documentData'> = prisma) =>
+    await Promise.all(
+      template.envelopeItems.map(async (item, i) => {
+        let documentDataIdToDuplicate = item.documentDataId;
 
-      const foundCustomDocumentData = customDocumentData.find((customDocumentDataItem) => {
-        // Handle empty envelopeItemId for backwards compatibility reasons.
-        if (customDocumentDataItem.documentDataId && !customDocumentDataItem.envelopeItemId) {
-          return true;
+        const foundCustomDocumentData = customDocumentData.find((customDocumentDataItem) => {
+          // Handle empty envelopeItemId for backwards compatibility reasons.
+          if (customDocumentDataItem.documentDataId && !customDocumentDataItem.envelopeItemId) {
+            return true;
+          }
+
+          return customDocumentDataItem.envelopeItemId === item.id;
+        });
+
+        if (foundCustomDocumentData) {
+          documentDataIdToDuplicate = foundCustomDocumentData.documentDataId;
         }
 
-        return customDocumentDataItem.envelopeItemId === item.id;
-      });
-
-      if (foundCustomDocumentData) {
-        documentDataIdToDuplicate = foundCustomDocumentData.documentDataId;
-      }
-
-      const documentDataToDuplicate = await prisma.documentData.findFirst({
-        where: {
-          id: documentDataIdToDuplicate,
-        },
-      });
-
-      if (!documentDataToDuplicate) {
-        throw new AppError(AppErrorCode.NOT_FOUND, {
-          message: 'Document data not found',
+        const documentDataToDuplicate = await database.documentData.findFirst({
+          where: {
+            id: documentDataIdToDuplicate,
+          },
         });
-      }
 
-      const buffer = await getFileServerSide(documentDataToDuplicate);
+        if (!documentDataToDuplicate) {
+          throw new AppError(AppErrorCode.NOT_FOUND, {
+            message: 'Document data not found',
+          });
+        }
 
-      const titleToUse = item.title || finalEnvelopeTitle;
+        const buffer = await getFileServerSide(documentDataToDuplicate);
 
-      const duplicatedFile = await putPdfFileServerSide({
-        name: titleToUse,
-        type: 'application/pdf',
-        arrayBuffer: async () => Promise.resolve(buffer),
-      });
+        const titleToUse = item.title || finalEnvelopeTitle;
 
-      const newDocumentData = duplicatedFile.documentData;
+        const duplicatedFile = await putPdfFileServerSide(
+          {
+            name: titleToUse,
+            type: 'application/pdf',
+            arrayBuffer: async () => Promise.resolve(buffer),
+          },
+          undefined,
+          database,
+        );
 
-      const newEnvelopeItemId = prefixedId('envelope_item');
+        const newDocumentData = duplicatedFile.documentData;
 
-      oldEnvelopeItemToNewEnvelopeItemIdMap[item.id] = newEnvelopeItemId;
+        const newEnvelopeItemId = prefixedId('envelope_item');
 
-      return {
-        id: newEnvelopeItemId,
-        title: titleToUse.endsWith('.pdf') ? titleToUse.slice(0, -4) : titleToUse,
-        documentDataId: newDocumentData.id,
-        order: item.order !== undefined ? item.order : i + 1,
-        richTextContent: item.richTextContent,
-        richTextSignatureFieldId: null,
-        signingViewMode: item.signingViewMode,
-      };
-    }),
-  );
+        oldEnvelopeItemToNewEnvelopeItemIdMap[item.id] = newEnvelopeItemId;
+
+        return {
+          id: newEnvelopeItemId,
+          title: titleToUse.endsWith('.pdf') ? titleToUse.slice(0, -4) : titleToUse,
+          documentDataId: newDocumentData.id,
+          order: item.order !== undefined ? item.order : i + 1,
+          richTextContent: item.richTextContent,
+          richTextSignatureFieldId: null,
+          signingViewMode: item.signingViewMode,
+        };
+      }),
+    );
+
+  // An idempotent request claims its envelope ID before copying any PDF data.
+  const envelopeItemsToCreate = envelopeId ? undefined : await duplicateEnvelopeItems();
 
   const incrementedDocumentId = await incrementDocumentId();
 
-  const documentMeta = await prisma.documentMeta.create({
-    data: extractDerivedDocumentMeta(settings, {
-      subject: override?.subject || template.documentMeta?.subject,
-      message: override?.message || template.documentMeta?.message,
-      timezone: override?.timezone || template.documentMeta?.timezone,
-      dateFormat: override?.dateFormat || template.documentMeta?.dateFormat,
-      redirectUrl: override?.redirectUrl || template.documentMeta?.redirectUrl,
-      distributionMethod: override?.distributionMethod || template.documentMeta?.distributionMethod,
-      emailSettings: override?.emailSettings || template.documentMeta?.emailSettings,
-      signingOrder: override?.signingOrder || template.documentMeta?.signingOrder,
-      language: override?.language || template.documentMeta?.language || settings.documentLanguage,
-      typedSignatureEnabled:
-        override?.typedSignatureEnabled ?? template.documentMeta?.typedSignatureEnabled,
-      uploadSignatureEnabled:
-        override?.uploadSignatureEnabled ?? template.documentMeta?.uploadSignatureEnabled,
-      drawSignatureEnabled:
-        override?.drawSignatureEnabled ?? template.documentMeta?.drawSignatureEnabled,
-      allowDictateNextSigner:
-        override?.allowDictateNextSigner ?? template.documentMeta?.allowDictateNextSigner,
-    }),
+  const documentMeta = extractDerivedDocumentMeta(settings, {
+    subject: override?.subject || template.documentMeta?.subject,
+    message: override?.message || template.documentMeta?.message,
+    timezone: override?.timezone || template.documentMeta?.timezone,
+    dateFormat: override?.dateFormat || template.documentMeta?.dateFormat,
+    redirectUrl: override?.redirectUrl || template.documentMeta?.redirectUrl,
+    distributionMethod: override?.distributionMethod || template.documentMeta?.distributionMethod,
+    emailSettings: override?.emailSettings || template.documentMeta?.emailSettings,
+    signingOrder: override?.signingOrder || template.documentMeta?.signingOrder,
+    language: override?.language || template.documentMeta?.language || settings.documentLanguage,
+    typedSignatureEnabled:
+      override?.typedSignatureEnabled ?? template.documentMeta?.typedSignatureEnabled,
+    uploadSignatureEnabled:
+      override?.uploadSignatureEnabled ?? template.documentMeta?.uploadSignatureEnabled,
+    drawSignatureEnabled:
+      override?.drawSignatureEnabled ?? template.documentMeta?.drawSignatureEnabled,
+    // Formal onboarding binds both parties when the document is issued.
+    allowDictateNextSigner: formalKind
+      ? false
+      : (override?.allowDictateNextSigner ?? template.documentMeta?.allowDictateNextSigner),
   });
 
-  return await prisma.$transaction(async (tx) => {
+  const createEnvelope = async (tx: Prisma.TransactionClient) => {
+    const metadata = await tx.documentMeta.create({ data: documentMeta });
     const envelope = await tx.envelope.create({
       data: {
-        id: prefixedId('envelope'),
+        id: envelopeId ?? prefixedId('envelope'),
         secondaryId: incrementedDocumentId.formattedDocumentId,
         type: EnvelopeType.DOCUMENT,
         internalVersion: template.internalVersion,
@@ -531,18 +622,14 @@ export const createDocumentFromTemplate = async ({
         folderId,
         teamId: template.teamId,
         title: finalEnvelopeTitle,
-        envelopeItems: {
-          createMany: {
-            data: envelopeItemsToCreate,
-          },
-        },
+        envelopeItems: envelopeItemsToCreate && { createMany: { data: envelopeItemsToCreate } },
         authOptions: createDocumentAuthOptions({
           globalAccessAuth: templateAuthOptions.globalAccessAuth,
           globalActionAuth: templateAuthOptions.globalActionAuth,
         }),
         visibility: template.visibility || settings.documentVisibility,
         useLegacyFieldInsertion: template.useLegacyFieldInsertion ?? false,
-        documentMetaId: documentMeta.id,
+        documentMetaId: metadata.id,
         recipients: {
           createMany: {
             data: finalRecipients.map((recipient) => {
@@ -575,13 +662,15 @@ export const createDocumentFromTemplate = async ({
             id: 'asc',
           },
         },
-        envelopeItems: {
-          select: {
-            id: true,
-          },
-        },
       },
     });
+
+    if (envelopeId) {
+      const items = await duplicateEnvelopeItems(tx);
+      await tx.envelopeItem.createMany({
+        data: items.map((item) => ({ ...item, envelopeId: envelope.id })),
+      });
+    }
 
     let fieldsToCreate: FieldToCreatePayload[] = [];
     const templateFieldIds: number[] = [];
@@ -927,6 +1016,8 @@ export const createDocumentFromTemplate = async ({
       teamId,
     });
 
-    return envelope;
-  });
+    return { ...envelope, envelopeItems: createdEnvelopeItems };
+  };
+
+  return await prisma.$transaction(createEnvelope, envelopeId ? { timeout: 30_000 } : undefined);
 };

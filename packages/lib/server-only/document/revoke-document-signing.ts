@@ -2,6 +2,7 @@ import { EnvelopeType, Prisma, RecipientRole, SigningStatus } from '@prisma/clie
 
 import { prisma } from '@documenso/prisma';
 
+import { ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN } from '../../constants/onboarding';
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import { DOCUMENT_AUDIT_LOG_TYPE } from '../../types/document-audit-logs';
 import type { ApiRequestMetadata } from '../../universal/extract-request-metadata';
@@ -55,6 +56,17 @@ export const revokeDocumentSigning = async ({
 
       if (current.teamId !== teamId) {
         throw new AppError(AppErrorCode.UNAUTHORIZED, { message: 'Document team has changed' });
+      }
+
+      if (
+        ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN.test(current.externalId ?? '') &&
+        current.recipients.some(
+          (recipient) =>
+            recipient.role === RecipientRole.SIGNER &&
+            recipient.signingStatus === SigningStatus.SIGNED,
+        )
+      ) {
+        return;
       }
 
       const now = new Date();

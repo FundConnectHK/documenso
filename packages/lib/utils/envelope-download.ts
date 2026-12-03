@@ -47,11 +47,8 @@ export type DocumentDataUrlOptions = {
 };
 
 /**
- * The difference between this and `getEnvelopeItemPdfUrl` is that this will
- * hard cache since we add the `documentDataId` to the URL.
- *
- * Since `documentDataId` should change when the document is changed/signed, this is a
- * good way to cache an envelope item by.
+ * Includes the current document data ID so a viewer requests the correct PDF
+ * version when an envelope item changes or is sealed.
  */
 export const getDocumentDataUrl = (options: DocumentDataUrlOptions) => {
   const { envelopeId, envelopeItemId, documentDataId, token, presignToken, version } = options;

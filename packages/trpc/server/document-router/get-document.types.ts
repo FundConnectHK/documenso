@@ -18,7 +18,10 @@ export const ZGetDocumentRequestSchema = z.object({
   documentId: z.number(),
 });
 
-export const ZGetDocumentResponseSchema = ZDocumentSchema;
+export const ZGetDocumentResponseSchema = ZDocumentSchema.extend({
+  signingRevokedAt: z.date().nullish(),
+  intentSigningVerified: z.boolean().optional(),
+});
 
 export type TGetDocumentRequest = z.infer<typeof ZGetDocumentRequestSchema>;
 export type TGetDocumentResponse = z.infer<typeof ZGetDocumentResponseSchema>;

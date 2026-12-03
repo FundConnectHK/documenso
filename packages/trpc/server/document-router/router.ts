@@ -22,7 +22,9 @@ import { getDocumentRoute } from './get-document';
 import { getDocumentByTokenRoute } from './get-document-by-token';
 import { getDocumentsByIdsRoute } from './get-documents-by-ids';
 import { getInboxCountRoute } from './get-inbox-count';
+import { getOnboardingDraftByExternalIdRoute } from './get-onboarding-draft-by-external-id';
 import { redistributeDocumentRoute } from './redistribute-document';
+import { retryOnboardingIntentSealRoute } from './retry-onboarding-intent-seal';
 import { revokeDocumentSigningRoute } from './revoke-document-signing';
 import { searchDocumentRoute } from './search-document';
 import { shareDocumentRoute } from './share-document';
@@ -30,6 +32,8 @@ import { updateDocumentRoute } from './update-document';
 
 export const documentRouter = router({
   get: getDocumentRoute,
+  getOnboardingDraftByExternalId: getOnboardingDraftByExternalIdRoute,
+  retryOnboardingIntentSeal: retryOnboardingIntentSealRoute,
   getMany: getDocumentsByIdsRoute,
   find: findDocumentsRoute,
   create: createDocumentRoute,

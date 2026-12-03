@@ -9,6 +9,7 @@ const SEND_SIGNING_EMAIL_JOB_DEFINITION_SCHEMA = z.object({
   userId: z.number(),
   documentId: z.number(),
   recipientId: z.number(),
+  forceOnboardingInvite: z.boolean().optional(),
   requestMetadata: ZRequestMetadataSchema.optional(),
 });
 
