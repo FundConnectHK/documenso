@@ -8,6 +8,7 @@ import type {
 } from '@prisma/client';
 import { DocumentDistributionMethod, DocumentSigningOrder, DocumentStatus } from '@prisma/client';
 
+import { FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '../constants/onboarding';
 import { DEFAULT_DOCUMENT_TIME_ZONE } from '../constants/time-zones';
 import type { TDocumentLite, TDocumentMany } from '../types/document';
 import { DEFAULT_DOCUMENT_EMAIL_SETTINGS } from '../types/document-email';
@@ -18,6 +19,18 @@ export const isDocumentCompleted = (document: Pick<Envelope, 'status'> | Documen
   const status = typeof document === 'string' ? document : document.status;
 
   return status === DocumentStatus.COMPLETED || status === DocumentStatus.REJECTED;
+};
+
+export const getRecipientSigningRedirectUrl = (
+  externalId: string | null,
+  signingOrder: number | null,
+  redirectUrl: string | null,
+) => {
+  if (FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(externalId ?? '') && signingOrder !== 1) {
+    return null;
+  }
+
+  return redirectUrl;
 };
 
 /**

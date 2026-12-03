@@ -4,6 +4,7 @@ import { prisma } from '@documenso/prisma';
 
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import type { TDocumentAuthMethods } from '../../types/document-auth';
+import { getRecipientSigningRedirectUrl } from '../../utils/document';
 import { mapSecondaryIdToDocumentId } from '../../utils/envelope';
 import { isRecipientAuthorized } from './is-recipient-authorized';
 
@@ -151,6 +152,14 @@ export const getDocumentAndSenderByToken = async ({
 
   return {
     ...result,
+    documentMeta: {
+      ...result.documentMeta,
+      redirectUrl: getRecipientSigningRedirectUrl(
+        result.externalId,
+        recipient.signingOrder,
+        result.documentMeta.redirectUrl,
+      ),
+    },
     user: {
       id: result.user.id,
       email: result.user.email,

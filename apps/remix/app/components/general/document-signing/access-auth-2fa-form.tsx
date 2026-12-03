@@ -45,7 +45,7 @@ export const AccessAuth2FAForm = ({ onSubmit, token, error }: AccessAuth2FAFormP
   const { _ } = useLingui();
   const { toast } = useToast();
 
-  const { user } = useRequiredDocumentSigningAuthContext();
+  const { user, requireEmailVerification } = useRequiredDocumentSigningAuthContext();
 
   const { mutateAsync: request2FAEmail, isPending: isRequesting2FAEmail } =
     trpc.document.accessAuth.request2FAEmail.useMutation();
@@ -57,7 +57,7 @@ export const AccessAuth2FAForm = ({ onSubmit, token, error }: AccessAuth2FAFormP
     },
   });
 
-  const hasAuthenticatorEnabled = user?.twoFactorEnabled === true;
+  const hasAuthenticatorEnabled = !requireEmailVerification && user?.twoFactorEnabled === true;
 
   const onMethodSelect = async (method: TwoFactorMethod) => {
     setSelectedMethod(method);

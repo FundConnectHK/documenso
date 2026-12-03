@@ -12,6 +12,11 @@ import {
 import { DateTime } from 'luxon';
 
 import { DEFAULT_DOCUMENT_DATE_FORMAT } from '@documenso/lib/constants/date-formats';
+import {
+  FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN,
+  PERSONAL_ONBOARDING_EFFECTIVE_DATE_LABEL,
+} from '@documenso/lib/constants/onboarding';
+import { isBase64Image } from '@documenso/lib/constants/signatures';
 import { DEFAULT_DOCUMENT_TIME_ZONE } from '@documenso/lib/constants/time-zones';
 import {
   DOCUMENT_AUDIT_LOG_TYPE,
@@ -37,15 +42,24 @@ import {
 import { extractDocumentAuthMethods } from '../../utils/document-auth';
 import type { EnvelopeIdOptions } from '../../utils/envelope';
 import { mapSecondaryIdToDocumentId, unsafeBuildEnvelopeIdQuery } from '../../utils/envelope';
+import { logger } from '../../utils/logger';
 import { assertRecipientNotExpired } from '../../utils/recipients';
+import { assertRateLimit } from '../rate-limit/rate-limit-middleware';
+import { verifyOnboardingIntentEmailRateLimit } from '../rate-limit/rate-limits';
 import { getIsRecipientsTurnToSign } from '../recipient/get-is-recipient-turn';
 import { triggerWebhook } from '../webhooks/trigger/trigger-webhook';
 import { isRecipientAuthorized } from './is-recipient-authorized';
+import {
+  getOnboardingIntentSigningMode,
+  hasOnboardingIntentSigningAccess,
+} from './onboarding-intent-signing';
 import { sendPendingEmail } from './send-pending-email';
 import { withLockedSigningSession } from './with-locked-signing-session';
 
 const assertRequiredSigningFields = (fields: Field[], recipientId: number) => {
-  if (!fieldsContainUnsignedRequiredField(fields)) return;
+  if (!fieldsContainUnsignedRequiredField(fields)) {
+    return;
+  }
 
   const unsignedFieldLabels = fields
     .filter(isFieldUnsignedAndRequired)
@@ -64,6 +78,7 @@ export type CompleteDocumentWithTokenOptions = {
   id: EnvelopeIdOptions;
   userId?: number;
   accessAuthOptions?: TRecipientAccessAuth;
+  intentSignature?: { fieldId: number; value: string };
   requestMetadata?: RequestMetadata;
   nextSigner?: {
     email: string;
@@ -84,6 +99,7 @@ export const completeDocumentWithToken = async ({
   id,
   userId,
   accessAuthOptions,
+  intentSignature,
   requestMetadata,
   nextSigner,
   recipientOverride,
@@ -118,6 +134,11 @@ export const completeDocumentWithToken = async ({
   }
 
   const [recipient] = envelope.recipients;
+  const externalId = envelope.externalId ?? '';
+  const intentSigningMode = getOnboardingIntentSigningMode(externalId);
+  const isIntentAgreement = intentSigningMode !== null;
+  const formalKind = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.exec(externalId)?.[1];
+  const isFormalOnboarding = formalKind !== undefined;
 
   assertRecipientNotExpired(recipient);
 
@@ -130,6 +151,39 @@ export const completeDocumentWithToken = async ({
       message: 'Recipient has already rejected the document',
       statusCode: 400,
     });
+  }
+
+  if (isIntentAgreement) {
+    if (!hasOnboardingIntentSigningAccess(envelope, recipient)) {
+      throw new AppError(AppErrorCode.INVALID_REQUEST, {
+        message: 'Onboarding intent agreement requires a valid signing invitation',
+      });
+    }
+
+    if (
+      intentSigningMode === 'email_otp' &&
+      (accessAuthOptions?.type !== DocumentAuth.TWO_FACTOR_AUTH ||
+        accessAuthOptions.method !== 'email')
+    ) {
+      throw new AppError(AppErrorCode.TWO_FACTOR_AUTH_FAILED, {
+        message: 'The recipient email verification code is required',
+      });
+    }
+
+    if (!intentSignature?.value.trim()) {
+      throw new AppError(AppErrorCode.UNSIGNED_FIELDS, {
+        message: 'A new signature is required to complete the onboarding intent agreement',
+      });
+    }
+
+    if (intentSigningMode === 'email_otp') {
+      assertRateLimit(
+        await verifyOnboardingIntentEmailRateLimit.check({
+          ip: requestMetadata?.ipAddress ?? 'unknown',
+          identifier: `${envelope.id}:${recipient.id}`,
+        }),
+      );
+    }
   }
 
   if (envelope.documentMeta?.signingOrder === DocumentSigningOrder.SEQUENTIAL) {
@@ -145,8 +199,12 @@ export const completeDocumentWithToken = async ({
   }
 
   const signingFieldScope = { envelopeId: envelope.id, recipientId: recipient.id };
+  const submittedSignature = isIntentAgreement ? intentSignature : undefined;
   const fields = await prisma.field.findMany({ where: signingFieldScope });
-  assertRequiredSigningFields(fields, recipient.id);
+  assertRequiredSigningFields(
+    fields.filter((field) => field.id !== submittedSignature?.fieldId),
+    recipient.id,
+  );
 
   let recipientName = recipient.name;
   let recipientEmail = recipient.email;
@@ -222,46 +280,164 @@ export const completeDocumentWithToken = async ({
       });
     }
 
-    await prisma.documentAuditLog.create({
-      data: createDocumentAuditLogData({
-        type: DOCUMENT_AUDIT_LOG_TYPE.DOCUMENT_ACCESS_AUTH_2FA_VALIDATED,
-        envelopeId: envelope.id,
-        data: {
-          recipientId: recipient.id,
-          recipientName: recipient.name,
-          recipientEmail: recipient.email,
-        },
-      }),
-    });
+    if (!isIntentAgreement) {
+      await prisma.documentAuditLog.create({
+        data: createDocumentAuditLogData({
+          type: DOCUMENT_AUDIT_LOG_TYPE.DOCUMENT_ACCESS_AUTH_2FA_VALIDATED,
+          envelopeId: envelope.id,
+          data: {
+            recipientId: recipient.id,
+            recipientName: recipient.name,
+            recipientEmail: recipient.email,
+          },
+        }),
+      });
+    }
   }
 
   await withLockedSigningSession(
     { envelopeId: envelope.id, recipientId: recipient.id, token },
-    async (tx) => {
-      // Field insertion and removal acquire the same signing lock.
+    async (tx, current) => {
       const lockedFields = await tx.field.findMany({ where: signingFieldScope });
-      assertRequiredSigningFields(lockedFields, recipient.id);
       const signedAt = new Date();
 
-      // Tianlong's company signature is already on the source PDF. The applicant signs last.
-      if (
-        recipient.role === RecipientRole.SIGNER &&
-        envelope.externalId?.startsWith('service-core-tianlong-individual-')
-      ) {
-        const effectiveDates = lockedFields.filter((field) => {
-          if (field.type !== FieldType.TEXT) return false;
-          const meta = ZTextFieldMeta.safeParse(field.fieldMeta);
-          return (
-            meta.success &&
-            meta.data.readOnly === true &&
-            meta.data.label?.trim() === '協議生效日期'
-          );
-        });
-        const signingDates = lockedFields.filter((field) => field.type === FieldType.DATE);
+      assertRequiredSigningFields(
+        lockedFields.filter((field) => field.id !== submittedSignature?.fieldId),
+        recipient.id,
+      );
 
-        if (effectiveDates.length !== 1 || signingDates.length !== 1) {
+      if (isIntentAgreement) {
+        if (
+          current.envelope.externalId !== envelope.externalId ||
+          current.recipient.email !== recipient.email ||
+          current.recipient.name !== recipient.name ||
+          current.recipient.documentDeletedAt ||
+          !hasOnboardingIntentSigningAccess(current.envelope, current.recipient)
+        ) {
           throw new AppError(AppErrorCode.INVALID_REQUEST, {
-            message: 'The personal appointment template is missing its completion date fields',
+            message: 'Onboarding intent agreement invitation details have changed',
+          });
+        }
+
+        // The current signing session commits its own signature. A previously saved
+        // field cannot stand in for the signature submitted by this recipient.
+        const signatureFields = lockedFields.filter(
+          (field) => field.type === FieldType.SIGNATURE || field.type === FieldType.FREE_SIGNATURE,
+        );
+        const [signatureField] = signatureFields;
+        if (
+          !submittedSignature ||
+          signatureFields.length !== 1 ||
+          signatureField.type !== FieldType.SIGNATURE ||
+          signatureField.id !== submittedSignature.fieldId ||
+          signatureField.fieldMeta?.readOnly
+        ) {
+          throw new AppError(AppErrorCode.INVALID_REQUEST, {
+            message: 'The submitted signature does not match the onboarding intent signature field',
+          });
+        }
+
+        const signatureValue = submittedSignature.value.trim();
+        const isDrawnSignature = isBase64Image(signatureValue);
+        if (envelope.documentMeta?.typedSignatureEnabled === false && !isDrawnSignature) {
+          throw new AppError(AppErrorCode.INVALID_BODY, {
+            message: 'Typed signatures are not allowed. Please draw your signature',
+          });
+        }
+
+        const signatureData = {
+          recipientId: recipient.id,
+          signatureImageAsBase64: isDrawnSignature ? signatureValue : null,
+          typedSignature: isDrawnSignature ? null : signatureValue,
+          created: signedAt,
+        };
+        await tx.signature.upsert({
+          where: { fieldId: signatureField.id },
+          create: { fieldId: signatureField.id, ...signatureData },
+          update: signatureData,
+        });
+        await tx.field.update({
+          where: { id: signatureField.id },
+          data: { inserted: true, customText: '' },
+        });
+
+        if (intentSigningMode === 'email_otp') {
+          await tx.documentAuditLog.create({
+            data: createDocumentAuditLogData({
+              type: DOCUMENT_AUDIT_LOG_TYPE.DOCUMENT_ACCESS_AUTH_2FA_VALIDATED,
+              envelopeId: envelope.id,
+              requestMetadata,
+              data: {
+                recipientId: recipient.id,
+                recipientName: recipient.name,
+                recipientEmail: recipient.email,
+                verificationMethod: 'email',
+                signatureVerified: true,
+              },
+            }),
+          });
+        }
+
+        await tx.documentAuditLog.create({
+          data: createDocumentAuditLogData({
+            type: DOCUMENT_AUDIT_LOG_TYPE.DOCUMENT_FIELD_INSERTED,
+            envelopeId: envelope.id,
+            user: { name: recipient.name, email: recipient.email },
+            requestMetadata,
+            data: {
+              recipientId: recipient.id,
+              recipientName: recipient.name,
+              recipientEmail: recipient.email,
+              recipientRole: recipient.role,
+              fieldId: signatureField.secondaryId,
+              field: { type: FieldType.SIGNATURE, data: signatureValue },
+            },
+          }),
+        });
+      }
+
+      const isLegacyPersonal = externalId.startsWith('service-core-tianlong-individual-');
+      const setApplicantDate =
+        isLegacyPersonal || (formalKind === 'personal' && current.recipient.signingOrder === 1);
+      // The agreement takes effect on the date of its last signature. The existing
+      // effective-date field belongs to the applicant's fields in the template.
+      const isFinalPersonalSignature =
+        formalKind === 'personal' && current.recipient.signingOrder === 2;
+      const setReadOnlyDate = isIntentAgreement || isLegacyPersonal || isFinalPersonalSignature;
+
+      if (recipient.role === RecipientRole.SIGNER && (setReadOnlyDate || setApplicantDate)) {
+        const dateLabel = isIntentAgreement ? '簽署日期' : PERSONAL_ONBOARDING_EFFECTIVE_DATE_LABEL;
+        const readOnlyDateCandidates = isFinalPersonalSignature
+          ? await tx.field.findMany({
+              where: {
+                envelopeId: envelope.id,
+                type: FieldType.TEXT,
+                recipient: { signingOrder: 1, role: RecipientRole.SIGNER },
+              },
+            })
+          : lockedFields;
+        const dateFields = setReadOnlyDate
+          ? readOnlyDateCandidates.filter((field) => {
+              if (field.type !== FieldType.TEXT) return false;
+              const meta = ZTextFieldMeta.safeParse(field.fieldMeta);
+              return (
+                meta.success && meta.data.readOnly === true && meta.data.label?.trim() === dateLabel
+              );
+            })
+          : [];
+        const signingDates =
+          setApplicantDate || isFinalPersonalSignature
+            ? lockedFields.filter((field) => field.type === FieldType.DATE)
+            : [];
+
+        if (
+          (setReadOnlyDate && dateFields.length !== 1) ||
+          (setApplicantDate && signingDates.length !== 1)
+        ) {
+          throw new AppError(AppErrorCode.INVALID_REQUEST, {
+            message: isIntentAgreement
+              ? 'The onboarding intent template must have one read-only signing date field'
+              : 'The personal appointment template is missing its completion date fields',
           });
         }
 
@@ -270,7 +446,7 @@ export const completeDocumentWithToken = async ({
           .toFormat(envelope.documentMeta?.dateFormat ?? DEFAULT_DOCUMENT_DATE_FORMAT);
 
         await tx.field.updateMany({
-          where: { id: { in: [effectiveDates[0].id, signingDates[0].id] } },
+          where: { id: { in: [...dateFields, ...signingDates].map((field) => field.id) } },
           data: { customText: date, inserted: true },
         });
       }
@@ -339,31 +515,157 @@ export const completeDocumentWithToken = async ({
             recipientId: recipient.id,
             recipientRole: recipient.role,
             actionAuth: authOptions.derivedRecipientActionAuth,
+            ...(intentSigningMode === 'email_link' && { intentSigningMode }),
           },
         }),
       });
     },
   );
 
-  const envelopeWithRelations = await prisma.envelope.findUniqueOrThrow({
-    where: { id: envelope.id },
-    include: { documentMeta: true, recipients: true },
-  });
+  const notifyRecipientCompletion = async () => {
+    const envelopeWithRelations = await prisma.envelope.findUniqueOrThrow({
+      where: { id: envelope.id },
+      include: { documentMeta: true, recipients: true },
+    });
 
-  await triggerWebhook({
-    event: WebhookTriggerEvents.DOCUMENT_RECIPIENT_COMPLETED,
-    data: ZWebhookDocumentSchema.parse(mapEnvelopeToWebhookDocumentPayload(envelopeWithRelations)),
-    userId: envelope.userId,
-    teamId: envelope.teamId,
-  });
+    await triggerWebhook({
+      event: WebhookTriggerEvents.DOCUMENT_RECIPIENT_COMPLETED,
+      data: ZWebhookDocumentSchema.parse(
+        mapEnvelopeToWebhookDocumentPayload(envelopeWithRelations),
+      ),
+      userId: envelope.userId,
+      teamId: envelope.teamId,
+    });
+  };
 
-  await jobs.triggerJob({
-    name: 'send.recipient.signed.email',
-    payload: {
-      documentId: legacyDocumentId,
-      recipientId: recipient.id,
-    },
-  });
+  const queueRecipientSignedEmail = async () => {
+    await jobs.triggerJob({
+      name: 'send.recipient.signed.email',
+      payload: {
+        documentId: legacyDocumentId,
+        recipientId: recipient.id,
+      },
+    });
+  };
+
+  const notifyDocumentSigned = async () => {
+    const document = await prisma.envelope.findFirstOrThrow({
+      where: { id: envelope.id, type: EnvelopeType.DOCUMENT },
+      include: { documentMeta: true, recipients: true },
+    });
+
+    await triggerWebhook({
+      event: WebhookTriggerEvents.DOCUMENT_SIGNED,
+      data: ZWebhookDocumentSchema.parse(mapEnvelopeToWebhookDocumentPayload(document)),
+      userId: document.userId,
+      teamId: document.teamId ?? undefined,
+    });
+  };
+
+  const queueSealIfReady = async () => {
+    const haveAllRecipientsSigned = await prisma.envelope.findFirst({
+      where: {
+        id: envelope.id,
+        recipients: {
+          every: {
+            OR: [{ signingStatus: SigningStatus.SIGNED }, { role: RecipientRole.CC }],
+          },
+        },
+      },
+    });
+
+    if (haveAllRecipientsSigned) {
+      await jobs.triggerJob({
+        name: 'internal.seal-document',
+        payload: {
+          documentId: legacyDocumentId,
+          requestMetadata,
+        },
+      });
+    }
+  };
+
+  if (isFormalOnboarding) {
+    // A signed recipient cannot repeat completion after a notification failure.
+    // Keep the next party eligible for a distribution retry until delivery succeeds.
+    const advanceSigning = async () => {
+      if (recipient.signingOrder !== 1) {
+        await queueSealIfReady();
+        return;
+      }
+
+      const nextRecipient = await prisma.recipient.findFirst({
+        where: {
+          envelopeId: envelope.id,
+          signingOrder: 2,
+          role: RecipientRole.SIGNER,
+          signingStatus: SigningStatus.NOT_SIGNED,
+          sendStatus: SendStatus.NOT_SENT,
+        },
+        select: { id: true },
+      });
+
+      if (nextRecipient) {
+        await jobs.triggerJob({
+          name: 'send.signing.requested.email',
+          payload: {
+            userId: envelope.userId,
+            documentId: legacyDocumentId,
+            recipientId: nextRecipient.id,
+            forceOnboardingInvite: true,
+            requestMetadata,
+          },
+        });
+      }
+    };
+
+    const [advance, ...notifications] = await Promise.allSettled([
+      advanceSigning(),
+      notifyRecipientCompletion(),
+      queueRecipientSignedEmail(),
+      notifyDocumentSigned(),
+    ]);
+    if (advance.status === 'rejected') {
+      logger.error({
+        msg: 'Could not advance formal onboarding signing',
+        documentId: legacyDocumentId,
+      });
+    }
+    if (notifications.some((notification) => notification.status === 'rejected')) {
+      logger.error({
+        msg: 'Could not notify formal onboarding signature',
+        documentId: legacyDocumentId,
+      });
+    }
+    return;
+  }
+
+  if (isIntentAgreement) {
+    // The verified signature is already committed. Notifications must not prevent
+    // queuing the seal, and a failed queue call can be recovered by the retry route.
+    const [seal, ...notifications] = await Promise.allSettled([
+      queueSealIfReady(),
+      notifyRecipientCompletion(),
+      queueRecipientSignedEmail(),
+      notifyDocumentSigned(),
+    ]);
+    if (seal.status === 'rejected') {
+      logger.error({
+        msg: 'Could not enqueue onboarding intent seal',
+        documentId: legacyDocumentId,
+      });
+    }
+    if (notifications.some((notification) => notification.status === 'rejected')) {
+      logger.error({
+        msg: 'Could not notify onboarding intent completion',
+        documentId: legacyDocumentId,
+      });
+    }
+    return;
+  }
+
+  await notifyRecipientCompletion();
+  await queueRecipientSignedEmail();
 
   const pendingRecipients = await prisma.recipient.findMany({
     select: {
@@ -452,42 +754,7 @@ export const completeDocumentWithToken = async ({
     }
   }
 
-  const haveAllRecipientsSigned = await prisma.envelope.findFirst({
-    where: {
-      id: envelope.id,
-      recipients: {
-        every: {
-          OR: [{ signingStatus: SigningStatus.SIGNED }, { role: RecipientRole.CC }],
-        },
-      },
-    },
-  });
+  await queueSealIfReady();
 
-  if (haveAllRecipientsSigned) {
-    await jobs.triggerJob({
-      name: 'internal.seal-document',
-      payload: {
-        documentId: legacyDocumentId,
-        requestMetadata,
-      },
-    });
-  }
-
-  const updatedDocument = await prisma.envelope.findFirstOrThrow({
-    where: {
-      id: envelope.id,
-      type: EnvelopeType.DOCUMENT,
-    },
-    include: {
-      documentMeta: true,
-      recipients: true,
-    },
-  });
-
-  await triggerWebhook({
-    event: WebhookTriggerEvents.DOCUMENT_SIGNED,
-    data: ZWebhookDocumentSchema.parse(mapEnvelopeToWebhookDocumentPayload(updatedDocument)),
-    userId: updatedDocument.userId,
-    teamId: updatedDocument.teamId ?? undefined,
-  });
+  await notifyDocumentSigned();
 };

@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { DocumentDistributionMethod, DocumentSigningOrder, FieldType, Prisma, RecipientRole } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDocumentFromTemplate } from './create-document-from-template';
@@ -32,7 +32,9 @@ vi.mock('../envelope/increment-id', () => ({
   incrementDocumentId: vi.fn().mockResolvedValue({ formattedDocumentId: 'document_1' }),
 }));
 vi.mock('../team/get-team-settings', () => ({ getTeamSettings: vi.fn().mockResolvedValue({}) }));
-vi.mock('../../utils/document', () => ({ extractDerivedDocumentMeta: vi.fn().mockReturnValue({}) }));
+vi.mock('../../utils/document', () => ({
+  extractDerivedDocumentMeta: vi.fn((_settings, metadata) => metadata),
+}));
 vi.mock('../../universal/upload/get-file.server', () => ({
   getFileServerSide: vi.fn().mockResolvedValue(new Uint8Array([1])),
 }));
@@ -47,6 +49,7 @@ const draft = {
   teamId: 2,
   userId: 3,
   recipients: [],
+  requestMetadata: { requestMetadata: {}, source: 'apiV2', auth: 'api' } as const,
 };
 
 beforeEach(() => {
@@ -86,5 +89,46 @@ describe('idempotent template drafts', () => {
     await expect(createDocumentFromTemplate(draft)).rejects.toBe(copyFailure);
 
     expect(mocks.createEnvelope).toHaveBeenCalledBefore(mocks.duplicatePdf);
+  });
+});
+
+it.each([
+  { name: 'formal onboarding', formal: true, allowDictateNextSigner: false },
+  { name: 'ordinary', formal: false, allowDictateNextSigner: true },
+])('uses the issued recipient order for $name drafts', async ({ formal, allowDictateNextSigner }) => {
+  const template = await mocks.findTemplate();
+  const recipients = [
+    { id: 11, name: 'Applicant', email: 'applicant@example.test' },
+    { id: 12, name: 'Company', email: 'company@example.test' },
+  ];
+  mocks.findTemplate.mockResolvedValue({
+    ...template,
+    documentMeta: {
+      allowDictateNextSigner: true,
+      distributionMethod: DocumentDistributionMethod.EMAIL,
+      signingOrder: DocumentSigningOrder.SEQUENTIAL,
+    },
+    recipients: recipients.map((recipient, index) => ({
+      ...recipient,
+      role: RecipientRole.SIGNER,
+      signingOrder: index + 1,
+      fields: [{ type: FieldType.SIGNATURE }],
+    })),
+  });
+  const stopAfterMetadata = new Error('Envelope creation sentinel');
+  mocks.createEnvelope.mockRejectedValue(stopAfterMetadata);
+
+  await expect(createDocumentFromTemplate({
+    ...draft,
+    recipients,
+    externalId: formal ? `service-core-formal-onboarding-v1-generic-42-${'a'.repeat(64)}` : undefined,
+    override: { allowDictateNextSigner: true },
+  })).rejects.toBe(stopAfterMetadata);
+  expect(mocks.createMetadata).toHaveBeenCalledWith({
+    data: expect.objectContaining({
+      allowDictateNextSigner,
+      distributionMethod: DocumentDistributionMethod.EMAIL,
+      signingOrder: DocumentSigningOrder.SEQUENTIAL,
+    }),
   });
 });

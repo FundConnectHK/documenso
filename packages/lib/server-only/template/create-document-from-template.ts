@@ -1,5 +1,7 @@
-import type { DocumentDistributionMethod, DocumentSigningOrder, Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import {
+  DocumentDistributionMethod,
+  DocumentSigningOrder,
   DocumentSource,
   EnvelopeType,
   type Field,
@@ -16,9 +18,15 @@ import { match } from 'ts-pattern';
 
 import { nanoid, prefixedId } from '@documenso/lib/universal/id';
 import { prisma } from '@documenso/prisma';
+import { isSignatureFieldType } from '@documenso/prisma/guards/is-signature-field';
 
 import { DEFAULT_DOCUMENT_DATE_FORMAT } from '../../constants/date-formats';
 import type { SupportedLanguageCodes } from '../../constants/i18n';
+import {
+  FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN,
+  ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN,
+  PERSONAL_ONBOARDING_EFFECTIVE_DATE_LABEL,
+} from '../../constants/onboarding';
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import { DOCUMENT_AUDIT_LOG_TYPE } from '../../types/document-audit-logs';
 import { ZRecipientAuthOptionsSchema } from '../../types/document-auth';
@@ -33,10 +41,12 @@ import type {
 } from '../../types/field-meta';
 import {
   ZCheckboxFieldMeta,
+  ZDateFieldMeta,
   ZDropdownFieldMeta,
   ZFieldMetaSchema,
   ZRadioFieldMeta,
   ZSignatureFieldMeta,
+  ZTextFieldMeta,
 } from '../../types/field-meta';
 import {
   ZWebhookDocumentSchema,
@@ -56,6 +66,7 @@ import type { EnvelopeIdOptions } from '../../utils/envelope';
 import { mapSecondaryIdToTemplateId } from '../../utils/envelope';
 import { toCheckboxCustomText, toRadioCustomText } from '../../utils/fields';
 import { buildTeamWhereQuery } from '../../utils/teams';
+import { hasOnboardingIntentSigningAccess } from '../document/onboarding-intent-signing';
 import { getEnvelopeWhereInput } from '../envelope/get-envelope-by-id';
 import { incrementDocumentId } from '../envelope/increment-id';
 import { getTeamSettings } from '../team/get-team-settings';
@@ -431,6 +442,75 @@ export const createDocumentFromTemplate = async ({
     };
   });
 
+  if (
+    ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN.test(externalId ?? '') &&
+    (finalRecipients.length !== 1 ||
+      !hasOnboardingIntentSigningAccess(
+        { authOptions: template.authOptions, externalId: externalId ?? null },
+        finalRecipients[0],
+      ))
+  ) {
+    throw new AppError(AppErrorCode.INVALID_REQUEST, {
+      message:
+        'Onboarding intent template requires one signer with the configured email signing mode',
+    });
+  }
+
+  const formalKind = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.exec(externalId ?? '')?.[1];
+  if (formalKind) {
+    const signingOrder = override?.signingOrder ?? template.documentMeta?.signingOrder;
+    const distributionMethod =
+      override?.distributionMethod ?? template.documentMeta?.distributionMethod;
+    const order = finalRecipients.map((recipient) => recipient.signingOrder).sort();
+
+    if (
+      recipients.length !== 2 ||
+      finalRecipients.length !== 2 ||
+      new Set(recipients.map((recipient) => recipient.id)).size !== 2 ||
+      new Set(recipients.map((recipient) => recipient.email.trim().toLowerCase())).size !== 2 ||
+      order[0] !== 1 ||
+      order[1] !== 2 ||
+      signingOrder !== DocumentSigningOrder.SEQUENTIAL ||
+      distributionMethod !== DocumentDistributionMethod.EMAIL ||
+      finalRecipients.some(
+        (recipient) =>
+          recipient.role !== RecipientRole.SIGNER ||
+          !recipient.fields.some((field) => isSignatureFieldType(field.type)),
+      )
+    ) {
+      throw new AppError(AppErrorCode.INVALID_REQUEST, {
+        message: 'Formal onboarding requires two distinct, ordered email signers',
+      });
+    }
+  }
+
+  if (formalKind === 'personal') {
+    const applicantFields =
+      finalRecipients.find(({ signingOrder }) => signingOrder === 1)?.fields ?? [];
+    const eachSignerHasRequiredDate = finalRecipients.every(({ fields }) => {
+      const dates = fields.filter((field) => field.type === FieldType.DATE);
+      const meta = ZDateFieldMeta.safeParse(dates[0]?.fieldMeta);
+
+      return dates.length === 1 && meta.success && meta.data.required && !meta.data.readOnly;
+    });
+    const effectiveDates = applicantFields.filter((field) => {
+      if (field.type !== FieldType.TEXT) return false;
+      const meta = ZTextFieldMeta.safeParse(field.fieldMeta);
+      return (
+        meta.success &&
+        meta.data.readOnly === true &&
+        meta.data.required === false &&
+        meta.data.label?.trim() === PERSONAL_ONBOARDING_EFFECTIVE_DATE_LABEL
+      );
+    });
+    if (!eachSignerHasRequiredDate || effectiveDates.length !== 1) {
+      throw new AppError(AppErrorCode.INVALID_REQUEST, {
+        message:
+          'Formal personal onboarding requires an editable signing date for each signer and a read-only effective date',
+      });
+    }
+  }
+
   // Key = original envelope item ID
   // Value = duplicated envelope item ID.
   const oldEnvelopeItemToNewEnvelopeItemIdMap: Record<string, string> = {};
@@ -520,8 +600,10 @@ export const createDocumentFromTemplate = async ({
       override?.uploadSignatureEnabled ?? template.documentMeta?.uploadSignatureEnabled,
     drawSignatureEnabled:
       override?.drawSignatureEnabled ?? template.documentMeta?.drawSignatureEnabled,
-    allowDictateNextSigner:
-      override?.allowDictateNextSigner ?? template.documentMeta?.allowDictateNextSigner,
+    // Formal onboarding binds both parties when the document is issued.
+    allowDictateNextSigner: formalKind
+      ? false
+      : (override?.allowDictateNextSigner ?? template.documentMeta?.allowDictateNextSigner),
   });
 
   const createEnvelope = async (tx: Prisma.TransactionClient) => {

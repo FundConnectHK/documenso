@@ -12,6 +12,7 @@ import { prop, sortBy } from 'remeda';
 
 import { isBase64Image } from '@documenso/lib/constants/signatures';
 import { DO_NOT_INVALIDATE_QUERY_ON_MUTATION } from '@documenso/lib/constants/trpc';
+import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
 import type { EnvelopeForSigningResponse } from '@documenso/lib/server-only/envelope/get-envelope-for-recipient-signing';
 import type { TRecipientActionAuth } from '@documenso/lib/types/document-auth';
 import {
@@ -24,6 +25,7 @@ import type { TSignEnvelopeFieldValue } from '@documenso/trpc/server/envelope-ro
 
 export type EnvelopeSigningContextValue = {
   isDirectTemplate: boolean;
+  isOnboardingIntent: boolean;
 
   fullName: string;
   setFullName: (_value: string) => void;
@@ -79,6 +81,7 @@ export interface EnvelopeSigningProviderProps {
   fullName?: string | null;
   email?: string | null;
   signature?: string | null;
+  isOnboardingIntent?: boolean;
   envelopeData: EnvelopeForSigningResponse;
   children: React.ReactNode;
 }
@@ -87,6 +90,7 @@ export const EnvelopeSigningProvider = ({
   fullName: initialFullName,
   email: initialEmail,
   signature: initialSignature,
+  isOnboardingIntent = false,
   envelopeData: initialEnvelopeData,
   children,
 }: EnvelopeSigningProviderProps) => {
@@ -294,11 +298,12 @@ export const EnvelopeSigningProvider = ({
     fieldValue: TSignEnvelopeFieldValue,
     authOptions?: TRecipientActionAuth,
   ) => {
-    // Set the field locally for direct templates.
-    if (isDirectTemplate) {
-      const signedField = handleDirectTemplateFieldInsertion(fieldId, fieldValue);
+    if (isOnboardingIntent && fieldValue.type !== FieldType.SIGNATURE) {
+      throw new AppError(AppErrorCode.UNAUTHORIZED);
+    }
 
-      return signedField;
+    if (isDirectTemplate || isOnboardingIntent) {
+      return handleLocalFieldInsertion(fieldId, fieldValue);
     }
 
     const { signedField } = await signEnvelopeField({
@@ -311,13 +316,10 @@ export const EnvelopeSigningProvider = ({
     return signedField;
   };
 
-  const handleDirectTemplateFieldInsertion = (
-    fieldId: number,
-    fieldValue: TSignEnvelopeFieldValue,
-  ) => {
+  const handleLocalFieldInsertion = (fieldId: number, fieldValue: TSignEnvelopeFieldValue) => {
     const foundField = recipient.fields.find((field) => field.id === fieldId);
 
-    if (!foundField) {
+    if (!foundField || (isOnboardingIntent && foundField.type !== FieldType.SIGNATURE)) {
       throw new Error('Not possible');
     }
 
@@ -374,6 +376,7 @@ export const EnvelopeSigningProvider = ({
     <EnvelopeSigningContext.Provider
       value={{
         isDirectTemplate,
+        isOnboardingIntent,
         fullName,
         setFullName,
         email,
