@@ -16,6 +16,10 @@ import { prisma } from '@documenso/prisma';
 import { signPdf } from '@documenso/signing';
 
 import { NEXT_PRIVATE_USE_PLAYWRIGHT_PDF } from '../../../constants/app';
+import {
+  FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN,
+  ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN,
+} from '../../../constants/onboarding';
 import { AppError, AppErrorCode } from '../../../errors/app-error';
 import { sendCompletedEmail } from '../../../server-only/document/send-completed-email';
 import { getAuditLogsPdf } from '../../../server-only/htmltopdf/get-audit-logs-pdf';
@@ -38,12 +42,14 @@ import {
   mapEnvelopeToWebhookDocumentPayload,
 } from '../../../types/webhook-payload';
 import { prefixedId } from '../../../universal/id';
+import { deleteFile } from '../../../universal/upload/delete-file';
 import { getFileServerSide } from '../../../universal/upload/get-file.server';
 import { putPdfFileServerSide } from '../../../universal/upload/put-file.server';
 import { fieldsContainUnsignedRequiredField } from '../../../utils/advanced-fields-helpers';
 import { isDocumentCompleted } from '../../../utils/document';
 import { createDocumentAuditLogData } from '../../../utils/document-audit-logs';
 import { mapDocumentIdToSecondaryId } from '../../../utils/envelope';
+import { logger } from '../../../utils/logger';
 import type { JobRunIO } from '../../client/_internal/job';
 import type { TSealDocumentJobDefinition } from './seal-document';
 
@@ -56,7 +62,7 @@ export const run = async ({
 }) => {
   const { documentId, sendEmail = true, isResealing = false, requestMetadata } = payload;
 
-  const { envelopeId, envelopeStatus, isRejected } = await io.runTask('seal-document', async () => {
+  const sealed = await io.runTask('seal-document', async () => {
     const envelope = await prisma.envelope.findFirstOrThrow({
       where: {
         type: EnvelopeType.DOCUMENT,
@@ -88,6 +94,21 @@ export const run = async ({
         },
       },
     });
+
+    const isOnboardingIntent = ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN.test(
+      envelope.externalId ?? '',
+    );
+    const publishOnce =
+      isOnboardingIntent ||
+      FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(envelope.externalId ?? '');
+    if (
+      publishOnce &&
+      (envelope.status !== DocumentStatus.PENDING ||
+        envelope.deletedAt ||
+        envelope.signingRevokedAt)
+    ) {
+      return null;
+    }
 
     if (envelope.envelopeItems.length === 0) {
       throw new Error('At least one envelope item required');
@@ -162,9 +183,10 @@ export const run = async ({
     }
 
     if (!envelope.qrToken) {
-      await prisma.envelope.update({
+      await prisma.envelope.updateMany({
         where: {
           id: envelope.id,
+          qrToken: null,
         },
         data: {
           qrToken: prefixedId('qr'),
@@ -198,8 +220,9 @@ export const run = async ({
 
     const usePlaywrightPdf = NEXT_PRIVATE_USE_PLAYWRIGHT_PDF();
 
-    const needsCertificate = settings.includeSigningCertificate;
-    const needsAuditLog = settings.includeAuditLog;
+    // Keep the intent agreement at its authored length. Audit records and PDF signing still run.
+    const needsCertificate = !isOnboardingIntent && settings.includeSigningCertificate;
+    const needsAuditLog = !isOnboardingIntent && settings.includeAuditLog;
 
     const newDocumentData: Array<{ oldDocumentDataId: string; newDocumentDataId: string }> = [];
 
@@ -283,7 +306,24 @@ export const run = async ({
       newDocumentData.push(result);
     }
 
-    await prisma.$transaction(async (tx) => {
+    const committed = await prisma.$transaction(async (tx) => {
+      const completion = { status: finalEnvelopeStatus, completedAt: new Date() };
+      if (publishOnce) {
+        // Signing completion and a distribution retry can both enqueue onboarding sealing.
+        const updated = await tx.envelope.updateMany({
+          where: {
+            id: envelope.id,
+            status: DocumentStatus.PENDING,
+            deletedAt: null,
+            signingRevokedAt: null,
+          },
+          data: completion,
+        });
+        if (updated.count !== 1) {
+          return false;
+        }
+      }
+
       for (const { oldDocumentDataId, newDocumentDataId } of newDocumentData) {
         await tx.envelopeItem.update({
           where: {
@@ -296,20 +336,48 @@ export const run = async ({
         });
       }
 
-      await tx.envelope.update({
-        where: {
-          id: envelope.id,
-        },
-        data: {
-          status: finalEnvelopeStatus,
-          completedAt: new Date(),
-        },
-      });
+      if (!publishOnce) {
+        await tx.envelope.update({ where: { id: envelope.id }, data: completion });
+      }
 
       await tx.documentAuditLog.create({
         data: envelopeCompletedAuditLog,
       });
+
+      return true;
     });
+
+    if (committed === false) {
+      // The compare-and-set definitively lost. These PDF copies were never published.
+      for (const { newDocumentDataId } of newDocumentData) {
+        try {
+          await prisma.$transaction(async (tx) => {
+            // Keep the data row locked through the object deletion so an EnvelopeItem
+            // cannot attach it between the ownership check and cleanup.
+            await tx.$queryRaw`SELECT id FROM "DocumentData" WHERE id = ${newDocumentDataId} FOR UPDATE`;
+            const discarded = await tx.documentData.findFirst({
+              where: { id: newDocumentDataId, envelopeItem: null },
+              select: { type: true, data: true, initialData: true },
+            });
+            if (!discarded) {
+              return;
+            }
+            if (discarded.data !== discarded.initialData) {
+              await deleteFile({ type: discarded.type, data: discarded.data });
+            }
+            await tx.documentData.delete({ where: { id: newDocumentDataId } });
+          });
+        } catch (error) {
+          logger.warn({
+            msg: 'Could not clean up an unpublished sealed PDF',
+            envelopeId: envelope.id,
+            documentDataId: newDocumentDataId,
+            errorName: error instanceof Error ? error.name : 'UnknownError',
+          });
+        }
+      }
+      return null;
+    }
 
     return {
       envelopeId: envelope.id,
@@ -317,6 +385,11 @@ export const run = async ({
       isRejected,
     };
   });
+
+  if (!sealed) {
+    return;
+  }
+  const { envelopeId, envelopeStatus, isRejected } = sealed;
 
   await io.runTask('send-completed-email', async () => {
     let shouldSendCompletedEmail = sendEmail && !isResealing && !isRejected;

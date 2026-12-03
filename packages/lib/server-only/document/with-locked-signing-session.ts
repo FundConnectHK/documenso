@@ -1,7 +1,15 @@
-import { DocumentStatus, Prisma, SigningStatus } from '@prisma/client';
+import {
+  DocumentStatus,
+  type Envelope,
+  Prisma,
+  type Recipient,
+  RecipientRole,
+  SigningStatus,
+} from '@prisma/client';
 
 import { prisma } from '@documenso/prisma';
 
+import { FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '../../constants/onboarding';
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import { assertRecipientNotExpired } from '../../utils/recipients';
 import { assertDocumentSigningNotRevoked } from './document-signing-state';
@@ -16,7 +24,10 @@ export const withLockedSigningSession = async <T>(
     token,
     fieldRecipientId,
   }: { envelopeId: string; recipientId: number; token: string; fieldRecipientId?: number },
-  execute: (tx: Prisma.TransactionClient) => Promise<T>,
+  execute: (
+    tx: Prisma.TransactionClient,
+    state: { envelope: Envelope; recipient: Recipient },
+  ) => Promise<T>,
 ): Promise<T> =>
   prisma.$transaction(
     async (tx) => {
@@ -28,13 +39,15 @@ export const withLockedSigningSession = async <T>(
       const recipients = await tx.recipient.findMany({
         where: { envelopeId, id: { in: recipientIds } },
       });
+      const recipient = recipients.find((recipient) => recipient.id === recipientId);
 
       if (
         !envelope ||
         envelope.deletedAt ||
         envelope.status !== DocumentStatus.PENDING ||
         recipients.length !== recipientIds.length ||
-        recipients.find((recipient) => recipient.id === recipientId)?.token !== token
+        !recipient ||
+        recipient.token !== token
       ) {
         throw new AppError(AppErrorCode.INVALID_REQUEST, {
           message: 'Document signing session is no longer available',
@@ -53,7 +66,31 @@ export const withLockedSigningSession = async <T>(
         }
       }
 
-      return execute(tx);
+      if (FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(envelope.externalId ?? '')) {
+        const order = recipient.signingOrder;
+        const signerCanEdit =
+          !recipient.documentDeletedAt &&
+          recipient.role === RecipientRole.SIGNER &&
+          (fieldRecipientId === undefined || fieldRecipientId === recipientId);
+        const partyBHasSigned =
+          order === 2 &&
+          (await tx.recipient.count({
+            where: {
+              envelopeId,
+              signingOrder: 1,
+              role: RecipientRole.SIGNER,
+              signingStatus: SigningStatus.SIGNED,
+            },
+          })) === 1;
+
+        if (!signerCanEdit || (order !== 1 && !partyBHasSigned)) {
+          throw new AppError(AppErrorCode.INVALID_REQUEST, {
+            message: 'The formal onboarding recipient is not the active signer',
+          });
+        }
+      }
+
+      return execute(tx, { envelope, recipient });
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 15000 },
   );

@@ -13,6 +13,7 @@ import { AppError, AppErrorCode } from '../../errors/app-error';
 import type { TDocumentAuthMethods } from '../../types/document-auth';
 import { ZEnvelopeFieldSchema, ZFieldSchema } from '../../types/field';
 import { ZRecipientLiteSchema } from '../../types/recipient';
+import { getRecipientSigningRedirectUrl } from '../../utils/document';
 import { isRecipientAuthorized } from '../document/is-recipient-authorized';
 import { getTeamSettings } from '../team/get-team-settings';
 
@@ -284,7 +285,17 @@ export const getEnvelopeForRecipientSigning = async ({
       };
 
   return ZEnvelopeForSigningResponse.parse({
-    envelope,
+    envelope: {
+      ...envelope,
+      documentMeta: {
+        ...envelope.documentMeta,
+        redirectUrl: getRecipientSigningRedirectUrl(
+          envelope.externalId,
+          recipient.signingOrder,
+          envelope.documentMeta.redirectUrl,
+        ),
+      },
+    },
     recipient,
     recipientSignature,
     isRecipientsTurn,

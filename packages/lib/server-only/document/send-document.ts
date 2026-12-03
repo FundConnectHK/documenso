@@ -12,6 +12,7 @@ import {
 } from '@prisma/client';
 
 import { resolveExpiresAt } from '@documenso/lib/constants/envelope-expiration';
+import { FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '@documenso/lib/constants/onboarding';
 import { DOCUMENT_AUDIT_LOG_TYPE } from '@documenso/lib/types/document-audit-logs';
 import type { ApiRequestMetadata } from '@documenso/lib/universal/extract-request-metadata';
 import { createDocumentAuditLogData } from '@documenso/lib/utils/document-audit-logs';
@@ -112,6 +113,9 @@ export const sendDocument = async ({
   }
 
   const legacyDocumentId = mapSecondaryIdToDocumentId(envelope.secondaryId);
+  const isFormalOnboarding = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(
+    envelope.externalId ?? '',
+  );
 
   const signingOrder = envelope.documentMeta?.signingOrder || DocumentSigningOrder.PARALLEL;
 
@@ -123,9 +127,8 @@ export const sendDocument = async ({
       .filter((r) => r.signingStatus === SigningStatus.NOT_SIGNED && r.role !== RecipientRole.CC)
       .slice(0, 1);
 
-    // Secondary filter so we aren't resending if the current active recipient has already
-    // received the envelope.
-    recipientsToNotify.filter((r) => r.sendStatus !== SendStatus.SENT);
+    // A retry must never move to the next recipient while the current signer is pending.
+    recipientsToNotify = recipientsToNotify.filter((r) => r.sendStatus !== SendStatus.SENT);
   }
 
   if (envelope.envelopeItems.length === 0) {
@@ -325,6 +328,7 @@ export const sendDocument = async ({
   // - It is explicitly set
   // - The email is enabled for signing requests AND sendEmail is undefined
   if (
+    isFormalOnboarding ||
     forceOnboardingInvite ||
     sendEmail ||
     (isRecipientSigningRequestEmailEnabled && sendEmail === undefined)
@@ -341,7 +345,7 @@ export const sendDocument = async ({
             userId,
             documentId: legacyDocumentId,
             recipientId: recipient.id,
-            ...(forceOnboardingInvite && { forceOnboardingInvite: true }),
+            ...((forceOnboardingInvite || isFormalOnboarding) && { forceOnboardingInvite: true }),
             requestMetadata: requestMetadata?.requestMetadata,
           },
         });
