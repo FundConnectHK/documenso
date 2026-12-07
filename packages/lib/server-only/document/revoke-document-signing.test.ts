@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { revokeDocumentSigning } from './revoke-document-signing';
 
 const mocks = vi.hoisted(() => ({
+  lock: vi.fn(),
   findEnvelope: vi.fn(),
   findLockedEnvelope: vi.fn(),
   updateEnvelope: vi.fn(),
@@ -15,7 +16,7 @@ vi.mock('@documenso/prisma', () => ({
     envelope: { findUnique: mocks.findEnvelope },
     $transaction: (run: (tx: unknown) => Promise<unknown>) =>
       run({
-        $queryRaw: vi.fn(),
+        $queryRaw: mocks.lock,
         envelope: { findUnique: mocks.findLockedEnvelope, update: mocks.updateEnvelope },
         recipient: { updateMany: mocks.expireRecipients },
         documentAuditLog: { createMany: mocks.createAuditLogs },
@@ -39,11 +40,11 @@ const signer = {
   name: 'Signing representative',
   email: 'representative@example.test',
 };
-const revoke = () =>
+const revoke = (target = envelope) =>
   revokeDocumentSigning({
-    id: { type: 'envelopeId', id: envelope.id },
-    userId: envelope.userId,
-    teamId: envelope.teamId,
+    id: { type: 'envelopeId', id: target.id },
+    userId: target.userId,
+    teamId: target.teamId,
     requestMetadata: { requestMetadata: {}, source: 'apiV2', auth: 'api' },
   });
 
@@ -77,6 +78,56 @@ describe('revokeDocumentSigning for onboarding intent', () => {
     });
     expect(mocks.expireRecipients).toHaveBeenCalledWith({
       where: { id: { in: [signer.id] } },
+      data: { expiresAt: expect.any(Date), expirationNotifiedAt: expect.any(Date) },
+    });
+  });
+});
+
+const formalEnvelope = {
+  ...envelope,
+  id: 'envelope_formal',
+  externalId: `service-core-formal-onboarding-v1-generic-42-${'a'.repeat(64)}`,
+  status: 'PENDING',
+};
+const applicant = { ...signer, signingStatus: 'SIGNED' };
+const platform = { ...signer, id: signer.id + 1 };
+
+describe('revokeDocumentSigning for formal onboarding', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.findEnvelope.mockResolvedValue({ ...formalEnvelope, recipients: [applicant, platform] });
+  });
+
+  it('leaves a newly countersigned formal document eligible for the seal job', async () => {
+    mocks.findLockedEnvelope.mockImplementation(async () => {
+      expect(mocks.lock).toHaveBeenCalledTimes(2);
+      return {
+        ...formalEnvelope,
+        recipients: [applicant, { ...platform, signingStatus: 'SIGNED' }],
+      };
+    });
+
+    await revoke(formalEnvelope);
+
+    expect(mocks.updateEnvelope).not.toHaveBeenCalled();
+    expect(mocks.expireRecipients).not.toHaveBeenCalled();
+    expect(mocks.createAuditLogs).not.toHaveBeenCalled();
+  });
+
+  it('still revokes the unsigned counterparty when revocation gets the lock first', async () => {
+    mocks.findLockedEnvelope.mockResolvedValue({
+      ...formalEnvelope,
+      recipients: [applicant, platform],
+    });
+
+    await revoke(formalEnvelope);
+
+    expect(mocks.updateEnvelope).toHaveBeenCalledExactlyOnceWith({
+      where: { id: formalEnvelope.id },
+      data: { signingRevokedAt: expect.any(Date) },
+    });
+    expect(mocks.expireRecipients).toHaveBeenCalledExactlyOnceWith({
+      where: { id: { in: [platform.id] } },
       data: { expiresAt: expect.any(Date), expirationNotifiedAt: expect.any(Date) },
     });
   });

@@ -15,6 +15,23 @@ import { zEmail } from './zod';
  */
 export const RECIPIENT_ROLES_THAT_REQUIRE_FIELDS = [RecipientRole.SIGNER] as const;
 
+export const getFormalOnboardingReminderRecipient = <
+  T extends Pick<Recipient, 'id' | 'role' | 'signingStatus' | 'signingOrder'>,
+>(
+  recipients: T[],
+): T | undefined => {
+  const next = recipients
+    .filter(
+      ({ role, signingStatus }) =>
+        role === RecipientRole.SIGNER && signingStatus !== SigningStatus.SIGNED,
+    )
+    .sort((a, b) => (a.signingOrder ?? Infinity) - (b.signingOrder ?? Infinity) || a.id - b.id)[0];
+
+  return next?.signingStatus === SigningStatus.NOT_SIGNED && next.signingOrder !== null
+    ? next
+    : undefined;
+};
+
 /**
  * Returns recipients who are missing required fields for their role.
  *
