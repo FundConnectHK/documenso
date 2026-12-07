@@ -62,6 +62,11 @@ export const run = async ({
 }) => {
   const { documentId, sendEmail = true, isResealing = false, requestMetadata } = payload;
 
+  // The queue checkpoints this ID before the PDF transaction. It lets the
+  // publisher resume its follow-ups if the transaction committed but the
+  // seal-document checkpoint did not. Competing jobs have different IDs.
+  const publicationId = await io.runTask('seal-publication-id', () => Promise.resolve(nanoid()));
+
   const sealed = await io.runTask('seal-document', async () => {
     const envelope = await prisma.envelope.findFirstOrThrow({
       where: {
@@ -107,6 +112,28 @@ export const run = async ({
         envelope.deletedAt ||
         envelope.signingRevokedAt)
     ) {
+      if (
+        !envelope.deletedAt &&
+        !envelope.signingRevokedAt &&
+        (envelope.status === DocumentStatus.COMPLETED ||
+          envelope.status === DocumentStatus.REJECTED)
+      ) {
+        const publication = await prisma.documentAuditLog.findFirst({
+          where: {
+            envelopeId: envelope.id,
+            type: DOCUMENT_AUDIT_LOG_TYPE.DOCUMENT_COMPLETED,
+            data: { path: ['transactionId'], equals: publicationId },
+          },
+          select: { id: true },
+        });
+        if (publication) {
+          return {
+            envelopeId: envelope.id,
+            envelopeStatus: DocumentStatus.PENDING,
+            isRejected: envelope.status === DocumentStatus.REJECTED,
+          };
+        }
+      }
       return null;
     }
 
@@ -201,7 +228,7 @@ export const run = async ({
       requestMetadata,
       user: null,
       data: {
-        transactionId: nanoid(),
+        transactionId: publicationId,
         ...(isRejected ? { isRejected: true, rejectionReason: rejectionReason } : {}),
       },
     });
@@ -391,7 +418,33 @@ export const run = async ({
   }
   const { envelopeId, envelopeStatus, isRejected } = sealed;
 
-  await io.runTask('send-completed-email', async () => {
+  const enqueueCompletionWebhook = async () => {
+    const webhook = await io.runTask('load-sealed-webhook-payload', async () => {
+      const updatedEnvelope = await prisma.envelope.findFirstOrThrow({
+        where: { id: envelopeId },
+        include: {
+          documentMeta: true,
+          recipients: true,
+        },
+      });
+
+      return {
+        data: ZWebhookDocumentSchema.parse(mapEnvelopeToWebhookDocumentPayload(updatedEnvelope)),
+        userId: updatedEnvelope.userId,
+        teamId: updatedEnvelope.teamId,
+      };
+    });
+
+    await triggerWebhook({
+      event: isRejected
+        ? WebhookTriggerEvents.DOCUMENT_REJECTED
+        : WebhookTriggerEvents.DOCUMENT_COMPLETED,
+      ...webhook,
+      retryWith: io,
+    });
+  };
+
+  const notifyCompleted = async () => {
     let shouldSendCompletedEmail = sendEmail && !isResealing && !isRejected;
 
     if (isResealing && !isDocumentCompleted(envelopeStatus)) {
@@ -402,28 +455,24 @@ export const run = async ({
       await sendCompletedEmail({
         id: { type: 'envelopeId', id: envelopeId },
         requestMetadata,
+        io,
       });
     }
-  });
+  };
 
-  const updatedEnvelope = await prisma.envelope.findFirstOrThrow({
-    where: {
-      id: envelopeId,
-    },
-    include: {
-      documentMeta: true,
-      recipients: true,
-    },
-  });
+  // The PDF is committed. The business callback and optional email can fail
+  // independently. Successful steps are cached when the job runner retries.
+  const [webhook, email] = await Promise.allSettled([
+    enqueueCompletionWebhook(),
+    notifyCompleted(),
+  ]);
 
-  await triggerWebhook({
-    event: isRejected
-      ? WebhookTriggerEvents.DOCUMENT_REJECTED
-      : WebhookTriggerEvents.DOCUMENT_COMPLETED,
-    data: ZWebhookDocumentSchema.parse(mapEnvelopeToWebhookDocumentPayload(updatedEnvelope)),
-    userId: updatedEnvelope.userId,
-    teamId: updatedEnvelope.teamId ?? undefined,
-  });
+  if (webhook.status === 'rejected') {
+    throw webhook.reason;
+  }
+  if (email.status === 'rejected') {
+    throw email.reason;
+  }
 };
 
 type DecorateAndSignPdfOptions = {
