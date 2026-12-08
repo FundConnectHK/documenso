@@ -7,6 +7,7 @@ import { updateAttachmentRoute } from './attachment/update-attachment';
 import { createDocumentRoute } from './create-document';
 import { createDocumentTemporaryRoute } from './create-document-temporary';
 import { deleteDocumentRoute } from './delete-document';
+import { deleteUnissuedDraftRoute } from './delete-unissued-draft';
 import { deleteUnsignedDocumentRoute } from './delete-unsigned-document';
 import { distributeDocumentRoute } from './distribute-document';
 import { downloadDocumentRoute } from './download-document';
@@ -39,6 +40,7 @@ export const documentRouter = router({
   create: createDocumentRoute,
   update: updateDocumentRoute,
   delete: deleteDocumentRoute,
+  deleteUnissuedDraft: deleteUnissuedDraftRoute,
   deleteUnsigned: deleteUnsignedDocumentRoute,
   revokeSigning: revokeDocumentSigningRoute,
   duplicate: duplicateDocumentRoute,
