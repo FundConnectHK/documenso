@@ -135,7 +135,7 @@ export const canAccessWorkspaceEnvelopeFile = async (
   identity: WorkspaceFileIdentity,
   envelope: FileAccessEnvelope,
 ) => {
-  if (envelope.deletedAt || envelope.signingRevokedAt) {
+  if (envelope.deletedAt || envelope.signingRevokedAt || envelope.status === DocumentStatus.CANCELLED) {
     return false;
   }
 
@@ -202,7 +202,7 @@ export const canAccessTokenEnvelopePdf = async ({
   token: string;
   requireCompleted?: boolean;
 }) => {
-  if (envelope.deletedAt || envelope.signingRevokedAt) {
+  if (envelope.deletedAt || envelope.signingRevokedAt || envelope.status === DocumentStatus.CANCELLED) {
     return false;
   }
 

@@ -73,7 +73,7 @@ COPY --from=builder /app/lingui.config.ts ./lingui.config.ts
 COPY --from=builder /app/patches ./patches
 
 # Install dependencies and clean up in one layer to reduce size
-RUN npm ci --prefer-offline --no-audit && \
+RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --prefer-offline --no-audit && \
     npm cache clean --force && \
     rm -rf /tmp/* /var/tmp/*
 

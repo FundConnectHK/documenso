@@ -259,6 +259,7 @@ export const getEnvelopeItemPermissions = (
   if (
     envelope.completedAt ||
     envelope.deletedAt ||
+    envelope.status === DocumentStatus.CANCELLED ||
     envelope.status === DocumentStatus.REJECTED ||
     envelope.status === DocumentStatus.COMPLETED
   ) {

@@ -107,6 +107,16 @@ export const validateSessionToken = async (token: string): Promise<SessionValida
     return { session: null, user: null, isAuthenticated: false };
   }
 
+  // The v2.22 iframe session is intentionally narrower than an account login.
+  // The same rollback build must also run before that column exists.
+  const [row] = await prisma.$queryRaw<{ embedded: boolean }[]>`
+    SELECT COALESCE((to_jsonb(s) ->> 'isEmbed')::boolean, false) AS embedded
+    FROM "Session" s WHERE s.id = ${sessionId}
+  `;
+  if (!row || row.embedded) {
+    return { session: null, user: null, isAuthenticated: false };
+  }
+
   const { user, ...session } = result;
 
   if (Date.now() >= session.expiresAt.getTime()) {

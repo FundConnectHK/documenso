@@ -76,7 +76,7 @@ export const getRecipientCompletionView = async ({
 
   const signedPdfAccess = getRecipientSignedPdfAccessState(envelope, recipient);
   const unavailable = Boolean(
-    envelope.deletedAt || envelope.signingRevokedAt || recipient.documentDeletedAt,
+    envelope.deletedAt || envelope.signingRevokedAt || envelope.status === DocumentStatus.CANCELLED || recipient.documentDeletedAt,
   );
   const waitingForSeal =
     envelope.status === DocumentStatus.PENDING &&

@@ -1,6 +1,6 @@
 /// <reference types="@documenso/tsconfig/process-env.d.ts" />
 
-export const getDatabaseUrl = () => {
+const resolveDatabaseUrl = () => {
   if (process.env.NEXT_PRIVATE_DATABASE_URL) {
     return process.env.NEXT_PRIVATE_DATABASE_URL;
   }
@@ -45,4 +45,15 @@ export const getDatabaseUrl = () => {
   }
 
   return process.env.NEXT_PRIVATE_DATABASE_URL;
+};
+
+// This revision is the SES-only rollback target for the v2.22 rollout.
+export const getDatabaseUrl = () => {
+  const value = resolveDatabaseUrl();
+  if (!value) {
+    return value;
+  }
+  const url = new URL(value);
+  url.searchParams.set('application_name', 'fc-signing-legacy-ses');
+  return url.toString();
 };

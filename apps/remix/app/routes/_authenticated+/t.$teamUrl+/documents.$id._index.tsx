@@ -231,6 +231,7 @@ export default function DocumentPage({ params }: Route.ComponentProps) {
                   .with(DocumentStatus.COMPLETED, () => (
                     <Trans>This document has been signed by all recipients</Trans>
                   ))
+                  .with(DocumentStatus.CANCELLED, () => <Trans>This document has been cancelled</Trans>)
                   .with(DocumentStatus.REJECTED, () => (
                     <Trans>This document has been rejected by a recipient</Trans>
                   ))

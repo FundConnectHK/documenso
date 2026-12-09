@@ -3,8 +3,8 @@ import { DocumentStatus } from '@prisma/client';
 
 import { AppError, AppErrorCode } from '../../errors/app-error';
 
-export const assertDocumentSigningNotRevoked = (envelope: Pick<Envelope, 'signingRevokedAt'>) => {
-  if (envelope.signingRevokedAt) {
+export const assertDocumentSigningNotRevoked = (envelope: Pick<Envelope, 'signingRevokedAt' | 'status'>) => {
+  if (envelope.signingRevokedAt || envelope.status === DocumentStatus.CANCELLED) {
     throw new AppError(AppErrorCode.INVALID_REQUEST, {
       message: 'DOCUMENT_SIGNING_REVOKED',
     });
