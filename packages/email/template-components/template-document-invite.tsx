@@ -1,3 +1,4 @@
+import { RECIPIENT_ROLES_DESCRIPTION } from '@documenso/lib/constants/recipient-roles';
 import { Trans } from '@lingui/react/macro';
 import { OrganisationType, RecipientRole } from '@prisma/client';
 import { P, match } from 'ts-pattern';
@@ -73,7 +74,7 @@ export const TemplateDocumentInvite = ({
             ))}
         </Text>
 
-        <Text className="my-1 text-center text-base text-slate-400">
+        <Text className="my-1 text-center text-base text-muted-foreground">
           {match(role)
             .with(RecipientRole.SIGNER, () => <Trans>請簽署文件以繼續。</Trans>)
             .with(RecipientRole.VIEWER, () => <Trans>請檢視文件以繼續。</Trans>)
@@ -83,7 +84,7 @@ export const TemplateDocumentInvite = ({
             .exhaustive()}
         </Text>
 
-        <Section className="mb-6 mt-8 text-center">
+        <Section className="mt-8 mb-6 text-center">
           <Button
             className="text-sbase inline-flex items-center justify-center rounded-lg bg-[#F53333] px-6 py-3 text-center font-medium text-black no-underline"
             href={signDocumentLink}

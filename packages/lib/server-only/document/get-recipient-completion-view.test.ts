@@ -31,6 +31,7 @@ const recipient = {
   documentDeletedAt: null,
   authOptions: { accessAuth: [], actionAuth: [] },
   envelope: {
+    user: { disabled: false },
     title: 'Private title',
     type: 'DOCUMENT',
     status: 'COMPLETED',

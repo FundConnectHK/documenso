@@ -1,14 +1,3 @@
-import { useEffect, useState } from 'react';
-
-import { zodResolver } from '@hookform/resolvers/zod';
-import { msg } from '@lingui/core/macro';
-import { useLingui } from '@lingui/react';
-import { Trans } from '@lingui/react/macro';
-import { ArrowLeftIcon, KeyIcon, MailIcon } from 'lucide-react';
-import { DateTime } from 'luxon';
-import { useForm } from 'react-hook-form';
-import { z } from 'zod';
-
 import type { TRecipientAccessAuth } from '@documenso/lib/types/document-auth';
 import { trpc } from '@documenso/trpc/react';
 import { cn } from '@documenso/ui/lib/utils';
@@ -17,6 +6,15 @@ import { Button } from '@documenso/ui/primitives/button';
 import { Form, FormField, FormItem } from '@documenso/ui/primitives/form/form';
 import { PinInput, PinInputGroup, PinInputSlot } from '@documenso/ui/primitives/pin-input';
 import { useToast } from '@documenso/ui/primitives/use-toast';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { msg } from '@lingui/core/macro';
+import { useLingui } from '@lingui/react';
+import { Trans } from '@lingui/react/macro';
+import { ArrowLeftIcon, KeyIcon, MailIcon } from 'lucide-react';
+import { DateTime } from 'luxon';
+import { useEffect, useState } from 'react';
+import { useForm } from 'react-hook-form';
+import { z } from 'zod';
 
 import { useRequiredDocumentSigningAuthContext } from './document-signing-auth-provider';
 
@@ -36,16 +34,21 @@ export type AccessAuth2FAFormProps = {
 };
 
 export const AccessAuth2FAForm = ({ onSubmit, token, error }: AccessAuth2FAFormProps) => {
-  const [step, setStep] = useState<FormStep>('method-selection');
-  const [selectedMethod, setSelectedMethod] = useState<TwoFactorMethod | null>(null);
+  const { user, requireEmailVerification } = useRequiredDocumentSigningAuthContext();
+
+  // Email is always available, so without an authenticator there is no method to choose.
+  const hasAuthenticatorEnabled = !requireEmailVerification && user?.twoFactorEnabled === true;
+
+  const [step, setStep] = useState<FormStep>(hasAuthenticatorEnabled ? 'method-selection' : 'code-input');
+  const [selectedMethod, setSelectedMethod] = useState<TwoFactorMethod | null>(
+    hasAuthenticatorEnabled ? null : 'email',
+  );
 
   const [expiresAt, setExpiresAt] = useState<Date | null>(null);
   const [millisecondsRemaining, setMillisecondsRemaining] = useState<number | null>(null);
 
   const { _ } = useLingui();
   const { toast } = useToast();
-
-  const { user, requireEmailVerification } = useRequiredDocumentSigningAuthContext();
 
   const { mutateAsync: request2FAEmail, isPending: isRequesting2FAEmail } =
     trpc.document.accessAuth.request2FAEmail.useMutation();
@@ -56,8 +59,6 @@ export const AccessAuth2FAForm = ({ onSubmit, token, error }: AccessAuth2FAFormP
       token: '',
     },
   });
-
-  const hasAuthenticatorEnabled = !requireEmailVerification && user?.twoFactorEnabled === true;
 
   const onMethodSelect = async (method: TwoFactorMethod) => {
     setSelectedMethod(method);
@@ -110,7 +111,7 @@ export const AccessAuth2FAForm = ({ onSubmit, token, error }: AccessAuth2FAFormP
     setMillisecondsRemaining(null);
   };
 
-  const onResendEmail = async () => {
+  const requestEmailCode = async () => {
     if (selectedMethod !== 'email') {
       return;
     }
@@ -143,24 +144,36 @@ export const AccessAuth2FAForm = ({ onSubmit, token, error }: AccessAuth2FAFormP
     return () => clearInterval(interval);
   }, [expiresAt]);
 
+  // Deferred so StrictMode's dev-only effect re-run cancels the first call. Calling it
+  // directly sends two emails, and a ref guard leaves isPending stuck on true.
+  useEffect(() => {
+    if (hasAuthenticatorEnabled) {
+      return;
+    }
+
+    const timeout = setTimeout(() => void requestEmailCode(), 0);
+
+    return () => clearTimeout(timeout);
+  }, []);
+
   return (
-    <div className="py-4">
+    <div className="space-y-4 py-4">
+      {error && (
+        <Alert variant="destructive" padding="tight" className="text-sm">
+          {error}
+        </Alert>
+      )}
+
       {step === 'method-selection' && (
         <div className="space-y-4">
           <div>
-            <h3 className="text-lg font-semibold">
+            <h3 className="font-semibold text-lg">
               <Trans>Choose verification method</Trans>
             </h3>
             <p className="text-muted-foreground text-sm">
               <Trans>Please select how you'd like to receive your verification code.</Trans>
             </p>
           </div>
-
-          {error && (
-            <Alert variant="destructive" padding="tight" className="text-sm">
-              {error}
-            </Alert>
-          )}
 
           <div className="space-y-3">
             <Button
@@ -207,11 +220,13 @@ export const AccessAuth2FAForm = ({ onSubmit, token, error }: AccessAuth2FAFormP
       {step === 'code-input' && (
         <div className="space-y-4">
           <div className="flex items-center gap-2">
-            <Button type="button" variant="ghost" size="sm" onClick={onGoBack}>
-              <ArrowLeftIcon className="h-4 w-4" />
-            </Button>
+            {hasAuthenticatorEnabled && (
+              <Button type="button" variant="ghost" size="sm" onClick={onGoBack}>
+                <ArrowLeftIcon className="h-4 w-4" />
+              </Button>
+            )}
 
-            <h3 className="text-lg font-semibold">
+            <h3 className="font-semibold text-lg">
               <Trans>Enter verification code</Trans>
             </h3>
           </div>
@@ -219,22 +234,15 @@ export const AccessAuth2FAForm = ({ onSubmit, token, error }: AccessAuth2FAFormP
           <div className="text-muted-foreground text-sm">
             {selectedMethod === 'email' ? (
               <Trans>
-                We've sent a 6-digit verification code to your email. Please enter it below to
-                complete the document.
+                We've sent a 6-digit verification code to your email. Please enter it below to complete the document.
               </Trans>
             ) : (
-              <Trans>
-                Please open your authenticator app and enter the 6-digit code for this document.
-              </Trans>
+              <Trans>Please open your authenticator app and enter the 6-digit code for this document.</Trans>
             )}
           </div>
 
           <Form {...form}>
-            <form
-              id="access-auth-2fa-form"
-              className="space-y-4"
-              onSubmit={form.handleSubmit(onFormSubmit)}
-            >
+            <form id="access-auth-2fa-form" className="space-y-4" onSubmit={form.handleSubmit(onFormSubmit)}>
               <fieldset disabled={isRequesting2FAEmail || form.formState.isSubmitting}>
                 <FormField
                   control={form.control}
@@ -262,15 +270,12 @@ export const AccessAuth2FAForm = ({ onSubmit, token, error }: AccessAuth2FAFormP
 
                       {expiresAt && millisecondsRemaining !== null && (
                         <div
-                          className={cn('text-muted-foreground mt-2 text-center text-sm', {
+                          className={cn('mt-2 text-center text-muted-foreground text-sm', {
                             'text-destructive': millisecondsRemaining <= 0,
                           })}
                         >
                           <Trans>
-                            Expires in{' '}
-                            {DateTime.fromMillis(Math.max(millisecondsRemaining, 0)).toFormat(
-                              'mm:ss',
-                            )}
+                            Expires in {DateTime.fromMillis(Math.max(millisecondsRemaining, 0)).toFormat('mm:ss')}
                           </Trans>
                         </div>
                       )}
@@ -295,7 +300,7 @@ export const AccessAuth2FAForm = ({ onSubmit, token, error }: AccessAuth2FAFormP
                       variant="ghost"
                       size="sm"
                       className="w-full"
-                      onClick={onResendEmail}
+                      onClick={requestEmailCode}
                       loading={isRequesting2FAEmail}
                     >
                       <Trans>Resend code</Trans>

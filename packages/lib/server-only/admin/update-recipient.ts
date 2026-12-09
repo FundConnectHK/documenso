@@ -1,6 +1,5 @@
-import { type RecipientRole, SigningStatus } from '@prisma/client';
-
 import { prisma } from '@documenso/prisma';
+import { type RecipientRole, SigningStatus } from '@prisma/client';
 
 export type UpdateRecipientOptions = {
   id: number;
@@ -26,7 +25,7 @@ export const updateRecipient = async ({ id, name, email, role }: UpdateRecipient
     },
     data: {
       name,
-      email,
+      email: email?.toLowerCase(),
       role,
     },
   });

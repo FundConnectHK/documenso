@@ -2,19 +2,8 @@ import { msg } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
 
-import {
-  Body,
-  Button,
-  Container,
-  Head,
-  Hr,
-  Html,
-  Img,
-  Preview,
-  Section,
-  Text,
-} from '../components';
-import { useBranding } from '../providers/branding';
+import { Body, Button, Container, Head, Hr, Html, Preview, Section, Text } from '../components';
+import { TemplateBrandingLogo } from '../template-components/template-branding-logo';
 import { TemplateFooter } from '../template-components/template-footer';
 import TemplateImage from '../template-components/template-image';
 
@@ -32,45 +21,27 @@ export const OrganisationAccountLinkConfirmationTemplate = ({
   assetBaseUrl = 'http://localhost:3002',
 }: OrganisationAccountLinkConfirmationTemplateProps) => {
   const { _ } = useLingui();
-  const branding = useBranding();
 
   const previewText =
-    type === 'create'
-      ? msg`有人請求代您建立帳戶`
-      : msg`有人請求連結您的香港資管通 FundConnectHK 帳戶`;
+    type === 'create' ? msg`有人請求代您建立帳戶` : msg`有人請求連結您的香港資管通 FundConnectHK 帳戶`;
 
   return (
     <Html>
       <Head />
-      <Preview>{_(previewText)}</Preview>
       <Body className="mx-auto my-auto font-sans">
-        <Section className="bg-white">
-          <Container className="mx-auto mb-2 mt-8 max-w-xl rounded-lg border border-solid border-slate-200 px-2 pt-2 backdrop-blur-sm">
-            {branding.brandingEnabled && branding.brandingLogo ? (
-              <Img src={branding.brandingLogo} alt="Branding Logo" className="mb-4 h-6 p-2" />
-            ) : (
-              <TemplateImage
-                assetBaseUrl={assetBaseUrl}
-                className="mb-4 h-6 p-2"
-                staticAsset="logo.png"
-              />
-            )}
+        <Preview>{_(previewText)}</Preview>
+
+        <Section className="bg-background">
+          <Container className="mx-auto mt-8 mb-2 max-w-xl rounded-lg border border-border border-solid px-2 pt-2 backdrop-blur-sm">
+            <TemplateBrandingLogo assetBaseUrl={assetBaseUrl} className="mb-4 h-6 p-2" />
 
             <Section>
-              <TemplateImage
-                className="mx-auto h-12 w-12"
-                assetBaseUrl={assetBaseUrl}
-                staticAsset="building-2.png"
-              />
+              <TemplateImage className="mx-auto h-12 w-12" assetBaseUrl={assetBaseUrl} staticAsset="building-2.png" />
             </Section>
 
             <Section className="p-2 text-slate-500">
               <Text className="text-center text-lg font-medium text-black">
-                {type === 'create' ? (
-                  <Trans>帳戶建立請求</Trans>
-                ) : (
-                  <Trans>連結您的香港資管通 FundConnectHK 帳戶</Trans>
-                )}
+                {type === 'create' ? <Trans>帳戶建立請求</Trans> : <Trans>連結您的香港資管通 FundConnectHK 帳戶</Trans>}
               </Text>
 
               <Text className="text-center text-base">
@@ -80,8 +51,8 @@ export const OrganisationAccountLinkConfirmationTemplate = ({
                   </Trans>
                 ) : (
                   <Trans>
-                    <span className="font-bold">{organisationName}</span> 已請求將您的香港資管通
-                    FundConnectHK 帳戶連結至其組織。
+                    <span className="font-bold">{organisationName}</span> 已請求將您的香港資管通 FundConnectHK
+                    帳戶連結至其組織。
                   </Trans>
                 )}
               </Text>
@@ -115,7 +86,7 @@ export const OrganisationAccountLinkConfirmationTemplate = ({
                 </Text>
               </Section> */}
 
-              <Section className="mb-6 mt-8 text-center">
+              <Section className="mt-8 mb-6 text-center">
                 <Button
                   className="inline-flex items-center justify-center rounded-lg bg-[#F53333] px-6 py-3 text-center text-sm font-medium text-black no-underline"
                   href={confirmationLink}

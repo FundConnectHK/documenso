@@ -1,23 +1,10 @@
+import { formatTeamUrl } from '@documenso/lib/utils/teams';
 import { msg } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
 
-import { formatTeamUrl } from '@documenso/lib/utils/teams';
-
-import {
-  Body,
-  Button,
-  Container,
-  Head,
-  Hr,
-  Html,
-  Img,
-  Link,
-  Preview,
-  Section,
-  Text,
-} from '../components';
-import { useBranding } from '../providers/branding';
+import { Body, Button, Container, Head, Hr, Html, Link, Preview, Section, Text } from '../components';
+import { TemplateBrandingLogo } from '../template-components/template-branding-logo';
 import { TemplateFooter } from '../template-components/template-footer';
 import TemplateImage from '../template-components/template-image';
 
@@ -37,34 +24,21 @@ export const ConfirmTeamEmailTemplate = ({
   token = '',
 }: ConfirmTeamEmailProps) => {
   const { _ } = useLingui();
-  const branding = useBranding();
 
   const previewText = msg`接受團隊 ${teamName} 的電子郵件驗證請求 - 香港資管通 FundConnectHK`;
 
   return (
     <Html>
       <Head />
-      <Preview>{_(previewText)}</Preview>
-
       <Body className="mx-auto my-auto font-sans">
-        <Section className="bg-white">
-          <Container className="mx-auto mb-2 mt-8 max-w-xl rounded-lg border border-solid border-slate-200 px-2 pt-2 backdrop-blur-sm">
-            {branding.brandingEnabled && branding.brandingLogo ? (
-              <Img src={branding.brandingLogo} alt="Branding Logo" className="mb-4 h-6 p-2" />
-            ) : (
-              <TemplateImage
-                assetBaseUrl={assetBaseUrl}
-                className="mb-4 h-6 p-2"
-                staticAsset="logo.png"
-              />
-            )}
+        <Preview>{_(previewText)}</Preview>
+
+        <Section className="bg-background">
+          <Container className="mx-auto mt-8 mb-2 max-w-xl rounded-lg border border-border border-solid px-2 pt-2 backdrop-blur-sm">
+            <TemplateBrandingLogo assetBaseUrl={assetBaseUrl} className="mb-4 h-6 p-2" />
 
             <Section>
-              <TemplateImage
-                className="mx-auto"
-                assetBaseUrl={assetBaseUrl}
-                staticAsset="mail-open.png"
-              />
+              <TemplateImage className="mx-auto" assetBaseUrl={assetBaseUrl} staticAsset="mail-open.png" />
             </Section>
 
             <Section className="p-2 text-slate-500">
@@ -74,12 +48,12 @@ export const ConfirmTeamEmailTemplate = ({
 
               <Text className="text-center text-base">
                 <Trans>
-                  <span className="font-bold">{teamName}</span>{' '}
-                  已請求使用您的電子郵件地址作為其團隊於香港資管通 FundConnectHK 的聯絡信箱。
+                  <span className="font-bold">{teamName}</span> 已請求使用您的電子郵件地址作為其團隊於香港資管通
+                  FundConnectHK 的聯絡信箱。
                 </Trans>
               </Text>
 
-              <div className="mx-auto mt-6 w-fit rounded-lg bg-gray-50 px-4 py-2 text-base font-medium text-slate-600">
+              <div className="mx-auto mt-6 w-fit rounded-lg bg-muted px-4 py-2 font-medium text-base text-muted-foreground">
                 {formatTeamUrl(teamUrl, baseUrl)}
               </div>
 
@@ -90,7 +64,7 @@ export const ConfirmTeamEmailTemplate = ({
                   </Trans>
                 </Text>
 
-                <ul className="mb-0 mt-2">
+                <ul className="mt-2 mb-0">
                   <li className="text-sm">
                     <Trans>檢視此電子郵件地址收發的所有文件</Trans>
                   </li>
@@ -104,13 +78,12 @@ export const ConfirmTeamEmailTemplate = ({
 
                 <Text className="mt-2 text-sm">
                   <Trans>
-                    您可隨時在香港資管通的團隊設定中撤銷存取權限{' '}
-                    <Link href={`${baseUrl}/settings/teams`}>按此。</Link>
+                    您可隨時在香港資管通的團隊設定中撤銷存取權限 <Link href={`${baseUrl}/settings/teams`}>按此。</Link>
                   </Trans>
                 </Text>
               </Section>
 
-              <Section className="mb-6 mt-8 text-center">
+              <Section className="mt-8 mb-6 text-center">
                 <Button
                   className="inline-flex items-center justify-center rounded-lg bg-[#F53333] px-6 py-3 text-center text-sm font-medium text-black no-underline"
                   href={`${baseUrl}/team/verify/email/${token}`}

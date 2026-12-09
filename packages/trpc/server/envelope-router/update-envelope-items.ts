@@ -1,16 +1,14 @@
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
 import { getEnvelopeWhereInput } from '@documenso/lib/server-only/envelope/get-envelope-by-id';
-import {
-  canEnvelopeItemsBeModified,
-  getEnvelopeItemPermissions,
-} from '@documenso/lib/utils/envelope';
+import { UNSAFE_updateEnvelopeItems } from '@documenso/lib/server-only/envelope-item/update-envelope-items';
+import { canEnvelopeItemsBeModified, getEnvelopeItemPermissions } from '@documenso/lib/utils/envelope';
 import { prisma } from '@documenso/prisma';
 
 import { authenticatedProcedure } from '../trpc';
 import {
+  updateEnvelopeItemsMeta,
   ZUpdateEnvelopeItemsRequestSchema,
   ZUpdateEnvelopeItemsResponseSchema,
-  updateEnvelopeItemsMeta,
 } from './update-envelope-items.types';
 
 export const updateEnvelopeItemsRoute = authenticatedProcedure
@@ -92,76 +90,67 @@ export const updateEnvelopeItemsRoute = authenticatedProcedure
     }
 
     const updatedEnvelopeItems = await Promise.all(
-      data.map(
-        async ({
-          envelopeItemId,
-          order,
-          title,
-          richTextContent,
-          richTextSignatureFieldId,
-          signingViewMode,
-        }) => {
-          const updateData: {
-            order?: number;
-            title?: string;
-            richTextContent?: string | null;
-            richTextSignatureFieldId?: number | null;
-            signingViewMode?: typeof signingViewMode;
-          } = {};
+      data.map(async ({ envelopeItemId, order, title, richTextContent, richTextSignatureFieldId, signingViewMode }) => {
+        const updateData: {
+          order?: number;
+          title?: string;
+          richTextContent?: string | null;
+          richTextSignatureFieldId?: number | null;
+          signingViewMode?: typeof signingViewMode;
+        } = {};
 
-          if (order !== undefined) {
-            updateData.order = order;
-          }
+        if (order !== undefined) {
+          updateData.order = order;
+        }
 
-          if (title !== undefined) {
-            updateData.title = title;
-          }
+        if (title !== undefined) {
+          updateData.title = title;
+        }
 
-          if (richTextContent !== undefined) {
-            updateData.richTextContent = richTextContent || null;
-          }
+        if (richTextContent !== undefined) {
+          updateData.richTextContent = richTextContent || null;
+        }
 
-          if (richTextSignatureFieldId !== undefined) {
-            if (richTextSignatureFieldId !== null) {
-              const field = await prisma.field.findFirst({
-                where: {
-                  id: richTextSignatureFieldId,
-                  envelopeItemId,
-                  envelopeId: envelope.id,
-                  type: 'SIGNATURE',
-                },
+        if (richTextSignatureFieldId !== undefined) {
+          if (richTextSignatureFieldId !== null) {
+            const field = await prisma.field.findFirst({
+              where: {
+                id: richTextSignatureFieldId,
+                envelopeItemId,
+                envelopeId: envelope.id,
+                type: 'SIGNATURE',
+              },
+            });
+            if (!field) {
+              throw new AppError(AppErrorCode.INVALID_BODY, {
+                message: 'Signature field not found or does not belong to this envelope item',
               });
-              if (!field) {
-                throw new AppError(AppErrorCode.INVALID_BODY, {
-                  message: 'Signature field not found or does not belong to this envelope item',
-                });
-              }
             }
-            updateData.richTextSignatureFieldId = richTextSignatureFieldId;
           }
+          updateData.richTextSignatureFieldId = richTextSignatureFieldId;
+        }
 
-          if (signingViewMode !== undefined) {
-            updateData.signingViewMode = signingViewMode;
-          }
+        if (signingViewMode !== undefined) {
+          updateData.signingViewMode = signingViewMode;
+        }
 
-          return prisma.envelopeItem.update({
-            where: {
-              envelopeId: envelope.id,
-              id: envelopeItemId,
-            },
-            data: updateData,
-            select: {
-              id: true,
-              order: true,
-              title: true,
-              envelopeId: true,
-              richTextContent: true,
-              richTextSignatureFieldId: true,
-              signingViewMode: true,
-            },
-          });
-        },
-      ),
+        return prisma.envelopeItem.update({
+          where: {
+            envelopeId: envelope.id,
+            id: envelopeItemId,
+          },
+          data: updateData,
+          select: {
+            id: true,
+            order: true,
+            title: true,
+            envelopeId: true,
+            richTextContent: true,
+            richTextSignatureFieldId: true,
+            signingViewMode: true,
+          },
+        });
+      }),
     );
 
     // Todo: Envelope [AUDIT_LOGS]

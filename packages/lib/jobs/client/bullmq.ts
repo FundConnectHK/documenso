@@ -1,18 +1,17 @@
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import { createBullBoard } from '@bull-board/api';
 import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
 import { HonoAdapter } from '@bull-board/hono';
+import { prisma } from '@documenso/prisma';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { sha256 } from '@noble/hashes/sha2';
 import { BackgroundJobStatus, Prisma } from '@prisma/client';
-import { Queue, Worker } from 'bullmq';
 import type { Job } from 'bullmq';
-import { Hono } from 'hono';
+import { Queue, Worker } from 'bullmq';
 import type { Context as HonoContext } from 'hono';
+import { Hono } from 'hono';
 import IORedis from 'ioredis';
-import { createRequire } from 'node:module';
-import path from 'node:path';
-
-import { prisma } from '@documenso/prisma';
 
 import { env } from '../../utils/env';
 import type { JobDefinition, JobRunIO, SimpleTriggerJobOptions } from './_internal/job';
@@ -20,6 +19,14 @@ import type { Json } from './_internal/json';
 import { BaseJobProvider } from './base';
 
 const QUEUE_NAME = 'documenso-jobs';
+const UPGRADE_QUEUE_NAME = 'documenso-jobs-v2-22';
+// Keep one scheduler per pre-existing task while both releases are live.
+const LEGACY_SCHEDULES = new Set([
+  'internal.cleanup-rate-limits',
+  'internal.expire-recipients-sweep',
+  'internal.seal-document-sweep',
+  'internal.sync-email-domains',
+]);
 
 const DEFAULT_CONCURRENCY = 10;
 const DEFAULT_MAX_RETRIES = 3;
@@ -32,6 +39,8 @@ declare global {
 
 export class BullMQJobProvider extends BaseJobProvider {
   private _queue: Queue;
+  private _scheduleQueue: Queue;
+  private _releaseRole = env('NEXT_PRIVATE_BULLMQ_RELEASE_ROLE') || 'combined';
   private _worker: Worker;
   private _connection: IORedis;
   private _jobDefinitions: Record<string, JobDefinition> = {};
@@ -42,9 +51,7 @@ export class BullMQJobProvider extends BaseJobProvider {
     const redisUrl = env('NEXT_PRIVATE_REDIS_URL');
 
     if (!redisUrl) {
-      throw new Error(
-        '[JOBS]: NEXT_PRIVATE_REDIS_URL is required when using the BullMQ jobs provider',
-      );
+      throw new Error('[JOBS]: NEXT_PRIVATE_REDIS_URL is required when using the BullMQ jobs provider');
     }
 
     const prefix = env('NEXT_PRIVATE_REDIS_PREFIX') || 'documenso';
@@ -53,15 +60,27 @@ export class BullMQJobProvider extends BaseJobProvider {
       maxRetriesPerRequest: null,
     });
 
-    this._queue = new Queue(QUEUE_NAME, {
+    if (!['combined', 'web', 'worker', 'drain'].includes(this._releaseRole)) {
+      throw new Error('Invalid NEXT_PRIVATE_BULLMQ_RELEASE_ROLE');
+    }
+    // A new web request always queues its payload for a matching worker. The web
+    // revision can still finish work left by the previous release on the original queue.
+    const publishingQueue = this._releaseRole === 'combined' ? QUEUE_NAME : UPGRADE_QUEUE_NAME;
+    const consumingQueue = this._releaseRole === 'web' ? QUEUE_NAME : publishingQueue;
+    this._queue = new Queue(publishingQueue, {
       connection: this._connection,
       prefix,
     });
 
+    this._scheduleQueue =
+      consumingQueue === publishingQueue
+        ? this._queue
+        : new Queue(consumingQueue, { connection: this._connection, prefix });
+
     const concurrency = Number(env('NEXT_PRIVATE_BULLMQ_CONCURRENCY')) || DEFAULT_CONCURRENCY;
 
     this._worker = new Worker(
-      QUEUE_NAME,
+      consumingQueue,
       async (job: Job) => {
         await this.processJob(job);
       },
@@ -105,8 +124,12 @@ export class BullMQJobProvider extends BaseJobProvider {
       enabled: definition.enabled ?? true,
     };
 
-    if (definition.trigger.cron && definition.enabled !== false) {
-      void this._queue
+    const ownsSchedule =
+      this._releaseRole === 'combined' ||
+      (this._releaseRole === 'web' && LEGACY_SCHEDULES.has(definition.id)) ||
+      (this._releaseRole === 'worker' && !LEGACY_SCHEDULES.has(definition.id));
+    if (definition.trigger.cron && definition.enabled !== false && ownsSchedule) {
+      void this._scheduleQueue
         .upsertJobScheduler(
           definition.id,
           { pattern: definition.trigger.cron },
@@ -135,9 +158,7 @@ export class BullMQJobProvider extends BaseJobProvider {
   }
 
   public async triggerJob(options: SimpleTriggerJobOptions) {
-    const eligibleJobs = Object.values(this._jobDefinitions).filter(
-      (job) => job.trigger.name === options.name,
-    );
+    const eligibleJobs = Object.values(this._jobDefinitions).filter((job) => job.trigger.name === options.name);
 
     await Promise.all(
       eligibleJobs.map(async (job) => {
@@ -238,13 +259,17 @@ export class BullMQJobProvider extends BaseJobProvider {
       backgroundJobId?: string;
     };
 
+    let payload = jobData.payload;
+
     if (definition.trigger.schema) {
-      const result = definition.trigger.schema.safeParse(jobData.payload);
+      const result = definition.trigger.schema.safeParse(payload);
 
       if (!result.success) {
         console.error(`[JOBS]: Payload validation failed for ${definitionId}`, result.error);
         throw new Error(`Payload validation failed for ${definitionId}`);
       }
+
+      payload = result.data;
     }
 
     const backgroundJobId = jobData.backgroundJobId;
@@ -265,11 +290,11 @@ export class BullMQJobProvider extends BaseJobProvider {
         .catch(() => null);
     }
 
-    console.log(`[JOBS]: Processing job ${definitionId} with payload`, jobData.payload);
+    console.log(`[JOBS]: Processing job ${definitionId}`);
 
     try {
       await definition.handler({
-        payload: jobData.payload,
+        payload,
         io: this.createJobRunIO(backgroundJobId ?? job.id ?? definitionId),
       });
 

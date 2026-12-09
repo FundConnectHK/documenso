@@ -1,20 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import {
+  CONTENT_ALIGNMENT_LOGO_PNG,
+  CONTENT_ALIGNMENT_TEST_CONTENTS,
+  getContentAlignmentCell,
+} from '@documenso/app-tests/constants/content-alignment-pdf';
 import { ALIGNMENT_TEST_FIELDS } from '@documenso/app-tests/constants/field-alignment-pdf';
 import { FIELD_META_TEST_FIELDS } from '@documenso/app-tests/constants/field-meta-pdf';
+import { OVERFLOW_TEST_FIELDS } from '@documenso/app-tests/constants/field-overflow-pdf';
 import { isBase64Image } from '@documenso/lib/constants/signatures';
-import {
-  incrementDocumentId,
-  incrementTemplateId,
-} from '@documenso/lib/server-only/envelope/increment-id';
+import { createDataContentImage } from '@documenso/lib/server-only/data-content/create-data-content-image';
+import { incrementDocumentId, incrementTemplateId } from '@documenso/lib/server-only/envelope/increment-id';
+import { ZEnvelopeContentMetaSchema } from '@documenso/lib/types/envelope-content-meta';
+import { SignatureLevel } from '@documenso/lib/types/signature-level';
 import { nanoid, prefixedId } from '@documenso/lib/universal/id';
-
+import { DIRECT_TEMPLATE_RECIPIENT_EMAIL, DIRECT_TEMPLATE_RECIPIENT_NAME } from '../../lib/constants/direct-templates';
 import { prisma } from '..';
-import {
-  DIRECT_TEMPLATE_RECIPIENT_EMAIL,
-  DIRECT_TEMPLATE_RECIPIENT_NAME,
-} from '../../lib/constants/direct-templates';
 import {
   DocumentDataType,
   DocumentSource,
@@ -39,9 +41,7 @@ const createDocumentData = async ({ documentData }: { documentData: string }) =>
 };
 
 export const seedDatabase = async () => {
-  const examplePdf = fs
-    .readFileSync(path.join(__dirname, '../../../assets/example.pdf'))
-    .toString('base64');
+  const examplePdf = fs.readFileSync(path.join(__dirname, '../../../assets/example.pdf')).toString('base64');
 
   const exampleUserExists = await prisma.user.findFirst({
     where: {
@@ -84,6 +84,7 @@ export const seedDatabase = async () => {
         id: prefixedId('envelope'),
         secondaryId: documentId.formattedDocumentId,
         internalVersion: 1,
+        signatureLevel: SignatureLevel.SES,
         type: EnvelopeType.DOCUMENT,
         documentMetaId: documentMeta.id,
         source: DocumentSource.DOCUMENT,
@@ -123,6 +124,7 @@ export const seedDatabase = async () => {
         id: prefixedId('envelope'),
         secondaryId: documentId.formattedDocumentId,
         internalVersion: 1,
+        signatureLevel: SignatureLevel.SES,
         type: EnvelopeType.DOCUMENT,
         source: DocumentSource.DOCUMENT,
         title: `Document ${i}`,
@@ -183,6 +185,22 @@ export const seedDatabase = async () => {
       userId: adminUser.user.id,
       teamId: adminUser.team.id,
     }),
+    seedOverflowTestDocument({
+      userId: exampleUser.user.id,
+      teamId: exampleUser.team.id,
+      recipientName: exampleUser.user.name || '',
+      recipientEmail: exampleUser.user.email,
+      insertFields: false,
+      status: DocumentStatus.DRAFT,
+    }),
+    seedOverflowTestDocument({
+      userId: adminUser.user.id,
+      teamId: adminUser.team.id,
+      recipientName: adminUser.user.name || '',
+      recipientEmail: adminUser.user.email,
+      insertFields: false,
+      status: DocumentStatus.DRAFT,
+    }),
     seedAlignmentTestDocument({
       userId: exampleUser.user.id,
       teamId: exampleUser.team.id,
@@ -218,6 +236,21 @@ export const seedDatabase = async () => {
       recipientEmail: exampleUser.user.email,
       insertFields: true,
       status: DocumentStatus.PENDING,
+    }),
+    seedContentAlignmentTestDocument({
+      userId: exampleUser.user.id,
+      teamId: exampleUser.team.id,
+      recipientName: exampleUser.user.name || '',
+      recipientEmail: exampleUser.user.email,
+      status: DocumentStatus.DRAFT,
+    }),
+    seedContentAlignmentTestDocument({
+      userId: exampleUser.user.id,
+      teamId: exampleUser.team.id,
+      recipientName: exampleUser.user.name || '',
+      recipientEmail: exampleUser.user.email,
+      status: DocumentStatus.DRAFT,
+      type: EnvelopeType.TEMPLATE,
     }),
     seedAlignmentTestDocument({
       userId: adminUser.user.id,
@@ -285,9 +318,7 @@ export const seedAlignmentTestDocument = async ({
     .readFileSync(path.join(__dirname, '../../../assets/field-font-alignment.pdf'))
     .toString('base64');
 
-  const fieldMetaPdf = fs
-    .readFileSync(path.join(__dirname, '../../../assets/field-meta.pdf'))
-    .toString('base64');
+  const fieldMetaPdf = fs.readFileSync(path.join(__dirname, '../../../assets/field-meta.pdf')).toString('base64');
 
   const alignmentDocumentData = await createDocumentData({ documentData: alignmentPdf });
   const fieldMetaDocumentData = await createDocumentData({ documentData: fieldMetaPdf });
@@ -306,6 +337,7 @@ export const seedAlignmentTestDocument = async ({
       id: prefixedId('envelope'),
       secondaryId,
       internalVersion: 2,
+      signatureLevel: SignatureLevel.SES,
       type,
       documentMetaId: documentMeta.id,
       source: DocumentSource.DOCUMENT,
@@ -351,11 +383,9 @@ export const seedAlignmentTestDocument = async ({
   const { id, recipients, envelopeItems } = createdEnvelope;
 
   if (isDirectTemplate) {
-    const directTemplateRecpient = recipients.find(
-      (recipient) => recipient.email === DIRECT_TEMPLATE_RECIPIENT_EMAIL,
-    );
+    const directTemplateRecipient = recipients.find((recipient) => recipient.email === DIRECT_TEMPLATE_RECIPIENT_EMAIL);
 
-    if (!directTemplateRecpient) {
+    if (!directTemplateRecipient) {
       throw new Error('Need to create a direct template recipient');
     }
 
@@ -364,7 +394,7 @@ export const seedAlignmentTestDocument = async ({
         envelopeId: id,
         enabled: true,
         token: directTemplateToken ?? Math.random().toString(),
-        directTemplateRecipientId: directTemplateRecpient.id,
+        directTemplateRecipientId: directTemplateRecipient.id,
       },
     });
   }
@@ -387,9 +417,7 @@ export const seedAlignmentTestDocument = async ({
           envelopeId: id,
           customText: insertFields ? field.customText : '',
           inserted:
-            insertFields &&
-            ((!field?.fieldMeta?.readOnly && Boolean(field.customText)) ||
-              field.type === 'SIGNATURE'),
+            insertFields && ((!field?.fieldMeta?.readOnly && Boolean(field.customText)) || field.type === 'SIGNATURE'),
           signature:
             field.signature && insertFields
               ? {
@@ -415,9 +443,260 @@ export const seedAlignmentTestDocument = async ({
           envelopeId: id,
           customText: insertFields ? field.customText : '',
           inserted:
-            insertFields &&
-            ((!field?.fieldMeta?.readOnly && Boolean(field.customText)) ||
-              field.type === 'SIGNATURE'),
+            insertFields && ((!field?.fieldMeta?.readOnly && Boolean(field.customText)) || field.type === 'SIGNATURE'),
+          signature:
+            field.signature && insertFields
+              ? {
+                  create: {
+                    recipientId,
+                    signatureImageAsBase64: isBase64Image(field.signature) ? field.signature : null,
+                    typedSignature: isBase64Image(field.signature) ? null : field.signature,
+                  },
+                }
+              : undefined,
+        },
+      });
+    }),
+  );
+
+  return await prisma.envelope.findFirstOrThrow({
+    where: {
+      id: createdEnvelope.id,
+    },
+    include: {
+      recipients: true,
+      envelopeItems: true,
+    },
+  });
+};
+
+/** The single signature field exists so the document can be signed and sealed. */
+export const seedContentAlignmentTestDocument = async ({
+  userId,
+  teamId,
+  title = 'Envelope Content Alignment Test',
+  recipientName,
+  recipientEmail,
+  status,
+  type = EnvelopeType.DOCUMENT,
+}: {
+  userId: number;
+  teamId: number;
+  title?: string;
+  recipientName: string;
+  recipientEmail: string;
+  status: DocumentStatus;
+  type?: EnvelopeType;
+}) => {
+  const contentAlignmentPdf = fs
+    .readFileSync(path.join(__dirname, '../../../assets/content-alignment.pdf'))
+    .toString('base64');
+
+  const documentData = await createDocumentData({ documentData: contentAlignmentPdf });
+
+  const secondaryId =
+    type === EnvelopeType.DOCUMENT
+      ? await incrementDocumentId().then((v) => v.formattedDocumentId)
+      : await incrementTemplateId().then((v) => v.formattedTemplateId);
+
+  const documentMeta = await prisma.documentMeta.create({
+    data: {},
+  });
+
+  const createdEnvelope = await prisma.envelope.create({
+    data: {
+      id: prefixedId('envelope'),
+      secondaryId,
+      internalVersion: 2,
+      signatureLevel: SignatureLevel.SES,
+      type,
+      documentMetaId: documentMeta.id,
+      source: DocumentSource.DOCUMENT,
+      title,
+      status,
+      envelopeItems: {
+        create: {
+          id: prefixedId('envelope_item'),
+          title: 'content-alignment-pdf',
+          documentDataId: documentData.id,
+          order: 1,
+        },
+      },
+      userId,
+      teamId,
+      recipients: {
+        create: {
+          name: recipientName,
+          email: recipientEmail,
+          token: nanoid(),
+          sendStatus: status === 'DRAFT' ? SendStatus.NOT_SENT : SendStatus.SENT,
+          signingStatus: status === 'COMPLETED' ? SigningStatus.SIGNED : SigningStatus.NOT_SIGNED,
+          readStatus: status !== 'DRAFT' ? ReadStatus.OPENED : ReadStatus.NOT_OPENED,
+        },
+      },
+    },
+    include: {
+      recipients: true,
+      envelopeItems: true,
+    },
+  });
+
+  const { id, recipients, envelopeItems } = createdEnvelope;
+  const recipientId = recipients[0].id;
+  const envelopeItemId = envelopeItems[0].id;
+
+  await prisma.field.create({
+    data: {
+      type: 'SIGNATURE',
+      fieldMeta: { type: 'signature', overflow: 'auto' },
+      page: 1,
+      ...getContentAlignmentCell(6, 0),
+      recipientId,
+      envelopeItemId,
+      envelopeId: id,
+      customText: '',
+      inserted: false,
+    },
+  });
+
+  // Contents sharing a zIndex are stacked by id, so sorted ids make the fixture's
+  // listed order the stacking order and keep the equal zIndex case deterministic.
+  const contentIds = CONTENT_ALIGNMENT_TEST_CONTENTS.map(() => prefixedId('envelope_content')).sort();
+
+  // Images go through the real upload normalization so the stored bytes and
+  // content meta match what the editor would produce.
+  for (const [index, content] of CONTENT_ALIGNMENT_TEST_CONTENTS.entries()) {
+    let dataContentId: string | null = null;
+
+    if (content.image === 'logo') {
+      const dataContent = await createDataContentImage({
+        file: {
+          name: 'logo.png',
+          arrayBuffer: async () =>
+            CONTENT_ALIGNMENT_LOGO_PNG.buffer.slice(
+              CONTENT_ALIGNMENT_LOGO_PNG.byteOffset,
+              CONTENT_ALIGNMENT_LOGO_PNG.byteOffset + CONTENT_ALIGNMENT_LOGO_PNG.byteLength,
+            ) as ArrayBuffer,
+        },
+      });
+
+      dataContentId = dataContent.id;
+    }
+
+    await prisma.envelopeContent.create({
+      data: {
+        id: contentIds[index],
+        envelopeId: id,
+        envelopeItemId,
+        contentMeta: ZEnvelopeContentMetaSchema.parse(content.contentMeta),
+        dataContentId,
+      },
+    });
+  }
+
+  return await prisma.envelope.findFirstOrThrow({
+    where: {
+      id,
+    },
+    include: {
+      recipients: true,
+      envelopeItems: true,
+    },
+  });
+};
+
+export const seedOverflowTestDocument = async ({
+  userId,
+  teamId,
+  recipientName,
+  recipientEmail,
+  insertFields,
+  status,
+}: {
+  userId: number;
+  teamId: number;
+  recipientName: string;
+  recipientEmail: string;
+  insertFields: boolean;
+  status: DocumentStatus;
+}) => {
+  const overflowPdf = fs.readFileSync(path.join(__dirname, '../../../assets/field-overflow.pdf')).toString('base64');
+
+  const overflowDocumentData = await createDocumentData({ documentData: overflowPdf });
+
+  const secondaryId = await incrementDocumentId().then((v) => v.formattedDocumentId);
+
+  const documentMeta = await prisma.documentMeta.create({
+    data: {},
+  });
+
+  const createdEnvelope = await prisma.envelope.create({
+    data: {
+      id: prefixedId('envelope'),
+      secondaryId,
+      internalVersion: 2,
+      signatureLevel: SignatureLevel.SES,
+      type: EnvelopeType.DOCUMENT,
+      documentMetaId: documentMeta.id,
+      source: DocumentSource.DOCUMENT,
+      title: 'Overflow Test',
+      status,
+      envelopeItems: {
+        createMany: {
+          data: [
+            {
+              id: prefixedId('envelope_item'),
+              title: 'field-overflow',
+              documentDataId: overflowDocumentData.id,
+              order: 1,
+            },
+          ],
+        },
+      },
+      userId,
+      teamId,
+      recipients: {
+        create: {
+          name: recipientName,
+          email: recipientEmail,
+          token: nanoid(),
+          sendStatus: status === 'DRAFT' ? SendStatus.NOT_SENT : SendStatus.SENT,
+          signingStatus: status === 'COMPLETED' ? SigningStatus.SIGNED : SigningStatus.NOT_SIGNED,
+          readStatus: status !== 'DRAFT' ? ReadStatus.OPENED : ReadStatus.NOT_OPENED,
+        },
+      },
+    },
+    include: {
+      recipients: true,
+      envelopeItems: true,
+    },
+  });
+
+  const { id, recipients, envelopeItems } = createdEnvelope;
+
+  const recipientId = recipients[0].id;
+  const envelopeItemId = envelopeItems.find((item) => item.order === 1)?.id;
+
+  if (!envelopeItemId) {
+    throw new Error('Envelope item not found');
+  }
+
+  await Promise.all(
+    OVERFLOW_TEST_FIELDS.map(async (field) => {
+      // Use seedFieldMeta (full meta with all defaults) instead of fieldMeta
+      // (minimal meta for API testing) since the seed bypasses API validation.
+      const { fieldMeta: _fieldMeta, seedFieldMeta, ...fieldData } = field;
+
+      await prisma.field.create({
+        data: {
+          ...fieldData,
+          fieldMeta: seedFieldMeta,
+          recipientId,
+          envelopeItemId,
+          envelopeId: id,
+          customText: insertFields ? field.customText : '',
+          inserted:
+            insertFields && ((!seedFieldMeta?.readOnly && Boolean(field.customText)) || field.type === 'SIGNATURE'),
           signature:
             field.signature && insertFields
               ? {

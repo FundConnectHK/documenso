@@ -1,6 +1,5 @@
-import type { MessageDescriptor } from '@lingui/core';
-
 import { NEXT_PUBLIC_WEBAPP_URL } from '@documenso/lib/constants/app';
+import type { MessageDescriptor } from '@lingui/core';
 
 const resolveMetaTitle = (title?: string | MessageDescriptor) => {
   if (!title) {
@@ -29,8 +28,7 @@ export const appMetaTags = (title?: string | MessageDescriptor) => {
     },
     {
       name: 'keywords',
-      content:
-        '资管通, FundConnectHK, 合同管理, 文档签署, 电子合同, 合同管理系统, 文档管理, 电子签名, 香港资管通',
+      content: '资管通, FundConnectHK, 合同管理, 文档签署, 电子合同, 合同管理系统, 文档管理, 电子签名, 香港资管通',
     },
     {
       name: 'author',

@@ -1,5 +1,6 @@
-import { createElement } from 'react';
-
+import DocumentInviteEmailTemplate from '@documenso/email/templates/document-invite';
+import { isRecipientEmailValidForSending } from '@documenso/lib/utils/recipients';
+import { prisma } from '@documenso/prisma';
 import { msg } from '@lingui/core/macro';
 import {
   DocumentSource,
@@ -11,40 +12,33 @@ import {
   SendStatus,
   SigningStatus,
 } from '@prisma/client';
-
-import { mailer } from '@documenso/email/mailer';
-import DocumentInviteEmailTemplate from '@documenso/email/templates/document-invite';
 import {
   FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN,
   ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN,
 } from '@documenso/lib/constants/onboarding';
-import { isRecipientEmailValidForSending } from '@documenso/lib/utils/recipients';
-import { prisma } from '@documenso/prisma';
-
+import { createElement } from 'react';
 import { getI18nInstance } from '../../../client-only/providers/i18n-server';
 import { NEXT_PUBLIC_WEBAPP_URL } from '../../../constants/app';
 import {
   RECIPIENT_ROLES_DESCRIPTION,
-  RECIPIENT_ROLE_TO_EMAIL_TYPE,
+RECIPIENT_ROLE_TO_EMAIL_TYPE,
   getRecipientActionVerbZhHk,
 } from '../../../constants/recipient-roles';
+import { buildEnvelopeEmailHeaders } from '../../../server-only/email/build-envelope-email-headers';
 import { getEmailContext } from '../../../server-only/email/get-email-context';
+import { assertOrganisationRatesAndLimits } from '../../../server-only/rate-limit/assert-organisation-rates-and-limits';
+import { updateRecipientNextReminder } from '../../../server-only/recipient/update-recipient-next-reminder';
 import { DOCUMENT_AUDIT_LOG_TYPE } from '../../../types/document-audit-logs';
 import { extractDerivedDocumentEmailSettings } from '../../../types/document-email';
 import { createDocumentAuditLogData } from '../../../utils/document-audit-logs';
 import { unsafeBuildEnvelopeIdQuery } from '../../../utils/envelope';
 import { renderCustomEmailTemplate } from '../../../utils/render-custom-email-template';
 import { renderEmailWithI18N } from '../../../utils/render-email-with-i18n';
+import { shouldShowNewAccountWarning } from '../../../utils/sender-trust';
 import type { JobRunIO } from '../../client/_internal/job';
 import type { TSendSigningEmailJobDefinition } from './send-signing-email';
 
-export const run = async ({
-  payload,
-  io,
-}: {
-  payload: TSendSigningEmailJobDefinition;
-  io: JobRunIO;
-}) => {
+export const run = async ({ payload, io }: { payload: TSendSigningEmailJobDefinition; io: JobRunIO }) => {
   const { userId, documentId, recipientId, requestMetadata } = payload;
 
   const [user, envelope, recipient] = await Promise.all([
@@ -56,6 +50,7 @@ export const run = async ({
         id: true,
         email: true,
         name: true,
+        createdAt: true,
       },
     }),
     prisma.envelope.findFirstOrThrow({
@@ -71,6 +66,11 @@ export const run = async ({
       },
       include: {
         documentMeta: true,
+        user: {
+          select: {
+            disabled: true,
+          },
+        },
         team: {
           select: {
             teamEmail: true,
@@ -98,9 +98,7 @@ export const run = async ({
 
   const isOnboardingDocument = ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(envelope.externalId ?? '');
   const isOnboardingInvitation = payload.forceOnboardingInvite === true && isOnboardingDocument;
-  const isFormalOnboarding = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(
-    envelope.externalId ?? '',
-  );
+  const isFormalOnboarding = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(envelope.externalId ?? '');
   if (
     isOnboardingInvitation &&
     (recipient.envelopeId !== envelope.id ||
@@ -118,15 +116,30 @@ export const run = async ({
     return;
   }
 
-  const { branding, emailLanguage, settings, organisationType, senderEmail, replyToEmail } =
-    await getEmailContext({
-      emailType: 'RECIPIENT',
-      source: {
-        type: 'team',
-        teamId: envelope.teamId,
-      },
-      meta: envelope.documentMeta,
-    });
+  const {
+    branding,
+    emailLanguage,
+    settings,
+    organisationType,
+    senderEmail,
+    replyToEmail,
+    organisationId,
+    claims,
+    emailsDisabled,
+    emailTransport,
+  } = await getEmailContext({
+    emailType: 'RECIPIENT',
+    source: {
+      type: 'team',
+      teamId: envelope.teamId,
+    },
+    meta: envelope.documentMeta,
+  });
+
+  // Don't send signing invitations if the organisation has email sending disabled or the owner is disabled (e.g. banned).
+  if (envelope.user.disabled || emailsDisabled) {
+    return;
+  }
 
   const customEmail = envelope?.documentMeta;
   const isDirectTemplate = envelope.source === DocumentSource.TEMPLATE_DIRECT_LINK;
@@ -138,9 +151,7 @@ export const run = async ({
 
   const i18n = await getI18nInstance(emailLanguage);
 
-  const recipientActionVerb = i18n
-    ._(RECIPIENT_ROLES_DESCRIPTION[recipient.role].actionVerb)
-    .toLowerCase();
+  const recipientActionVerb = i18n._(RECIPIENT_ROLES_DESCRIPTION[recipient.role].actionVerb).toLowerCase();
 
   let emailMessage = customEmail?.message || '';
   let emailSubject = i18n._(msg`Please ${recipientActionVerb} this document`);
@@ -156,9 +167,7 @@ export const run = async ({
     emailMessage = i18n._(
       msg`A document was created by your direct template that requires you to ${recipientActionVerb} it.`,
     );
-    emailSubject = i18n._(
-      msg`Please ${recipientActionVerb} this document created by your direct template`,
-    );
+    emailSubject = i18n._(msg`Please ${recipientActionVerb} this document created by your direct template`);
   }
 
   if (organisationType === OrganisationType.ORGANISATION) {
@@ -184,14 +193,20 @@ export const run = async ({
 
   const assetBaseUrl = NEXT_PUBLIC_WEBAPP_URL() || 'http://localhost:3000';
   const signDocumentLink = `${NEXT_PUBLIC_WEBAPP_URL()}/sign/${recipient.token}`;
+  const reportUrl = `${NEXT_PUBLIC_WEBAPP_URL()}/report/${recipient.token}`;
+
+  const showNewAccountWarning =
+    !selfSigner &&
+    shouldShowNewAccountWarning({
+      userCreatedAt: user.createdAt,
+      organisationClaim: claims,
+    });
 
   const template = createElement(DocumentInviteEmailTemplate, {
     documentName: envelope.title,
     inviterName: user.name || undefined,
     inviterEmail:
-      organisationType === OrganisationType.ORGANISATION
-        ? team?.teamEmail?.email || user.email
-        : user.email,
+      organisationType === OrganisationType.ORGANISATION ? team?.teamEmail?.email || user.email : user.email,
     assetBaseUrl,
     signDocumentLink,
     customBody: renderCustomEmailTemplate(emailMessage, customEmailTemplate),
@@ -201,7 +216,31 @@ export const run = async ({
     teamName: team?.name,
     teamEmail: team?.teamEmail?.email,
     includeSenderDetails: settings.includeSenderDetails,
+    reportUrl,
+    newAccountWarningSenderEmail: showNewAccountWarning ? user.email : undefined,
   });
+
+  if (canSendEmail) {
+    try {
+      await assertOrganisationRatesAndLimits({
+        organisationId,
+        organisationClaim: claims,
+        type: 'email',
+        count: 1,
+      });
+    } catch (_err) {
+      io.logger.warn({
+        msg: 'Recipient signing email dropped: org rate limit exceeded',
+        organisationId,
+        recipientId: recipient.id,
+        envelopeId: envelope.id,
+      });
+
+      // Job is consumed and NOT retried.
+      return;
+    }
+
+  }
 
   const sendSigningEmail = async () => {
     const [html, text] = await Promise.all([
@@ -213,16 +252,21 @@ export const run = async ({
       }),
     ]);
 
-    await mailer.sendMail({
-      to: {
-        name: recipient.name,
-        address: recipient.email,
-      },
-      from: senderEmail,
-      replyTo: replyToEmail,
-      subject: renderCustomEmailTemplate(documentMeta?.subject || emailSubject, customEmailTemplate),
-      html,
-      text,
+      await emailTransport.sendMail({
+        to: {
+          name: recipient.name,
+          address: recipient.email,
+        },
+        from: senderEmail,
+        replyTo: replyToEmail,
+        subject: renderCustomEmailTemplate(documentMeta?.subject || emailSubject, customEmailTemplate),
+        html,
+        text,
+        headers: buildEnvelopeEmailHeaders({
+          userId,
+          envelopeId: envelope.id,
+          teamId: envelope.teamId,
+        }),
     });
   };
 
@@ -256,9 +300,7 @@ export const run = async ({
               recipients: { orderBy: [{ signingOrder: 'asc' }, { id: 'asc' }] },
             },
           });
-          const next = current?.recipients.find(
-            (signer) => signer.signingStatus !== SigningStatus.SIGNED,
-          );
+          const next = current?.recipients.find((signer) => signer.signingStatus !== SigningStatus.SIGNED);
           if (
             !current ||
             current.externalId !== envelope.externalId ||
@@ -302,6 +344,8 @@ export const run = async ({
     await io.runTask('send-signing-email', sendSigningEmail);
   }
 
+  const sentAt = new Date();
+
   await io.runTask('update-recipient', async () => {
     await prisma.recipient.update({
       where: {
@@ -309,8 +353,17 @@ export const run = async ({
       },
       data: {
         sendStatus: SendStatus.SENT,
+        sentAt,
       },
     });
+  });
+
+  // Compute the first reminder time based on the envelope's effective settings.
+  await updateRecipientNextReminder({
+    recipientId: recipient.id,
+    envelopeId: envelope.id,
+    sentAt,
+    lastReminderSentAt: null,
   });
 
   await io.runTask('store-audit-log', async () => {

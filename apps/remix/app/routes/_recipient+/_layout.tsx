@@ -1,13 +1,22 @@
+
 import { msg } from '@lingui/core/macro';
 import { Outlet, isRouteErrorResponse } from 'react-router';
-
 import { useOptionalSession } from '@documenso/lib/client-only/providers/session';
 import { cn } from '@documenso/ui/lib/utils';
+import { useAnalytics } from '@documenso/lib/client-only/hooks/use-analytics';
+import { i18n } from '@lingui/core';
+import { useEffect } from 'react';
 
 import { Header as AuthenticatedHeader } from '~/components/general/app-header';
 import { GenericErrorLayout, defaultErrorCodeMap } from '~/components/general/generic-error-layout';
-
 import type { Route } from './+types/_layout';
+
+export function meta() {
+  return [
+    { title: i18n._(msg`Sign Document - Documenso`) },
+    { name: 'robots', content: 'noindex, nofollow, noarchive, nosnippet, noimageindex' },
+  ];
+}
 
 /**
  * A layout to handle scenarios where the user is a recipient of a given resource
@@ -22,8 +31,7 @@ export default function RecipientLayout({ matches }: Route.ComponentProps) {
   const hideHeader = matches.some(
     (match) =>
       match?.id === 'routes/_recipient+/sign.$token+/_index' ||
-      match?.id === 'routes/_recipient+/sign.$token+/complete' ||
-      match?.id === 'routes/_recipient+/d.$token+/_index',
+      match?.id === 'routes/_recipient+/sign.$token+/complete' || match?.id === 'routes/_recipient+/d.$token+/_index',
   );
 
   return (
@@ -32,7 +40,7 @@ export default function RecipientLayout({ matches }: Route.ComponentProps) {
 
       <main
         className={cn({
-          'mb-8 mt-8 px-4 md:mb-12 md:mt-12 md:px-8': !hideHeader,
+          'mt-8 mb-8 px-4 md:mt-12 md:mb-12 md:px-8': !hideHeader,
         })}
       >
         <Outlet />
@@ -42,7 +50,13 @@ export default function RecipientLayout({ matches }: Route.ComponentProps) {
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
+  const analytics = useAnalytics();
+
   const errorCode = isRouteErrorResponse(error) ? error.status : 500;
+
+  useEffect(() => {
+    analytics.captureException(error, { source: 'signing', location: 'recipient_layout_boundary' });
+  }, [error]);
 
   return (
     <GenericErrorLayout

@@ -1,16 +1,11 @@
+import { IS_BILLING_ENABLED } from '@documenso/lib/constants/app';
+import { INTERNAL_CLAIM_ID } from '@documenso/lib/types/subscription';
+import { isOrganisationPendingPayment } from '@documenso/lib/utils/billing';
+import { prisma } from '@documenso/prisma';
 import { DocumentSource, EnvelopeType, SubscriptionStatus } from '@prisma/client';
 import { DateTime } from 'luxon';
 
-import { IS_BILLING_ENABLED } from '@documenso/lib/constants/app';
-import { INTERNAL_CLAIM_ID } from '@documenso/lib/types/subscription';
-import { prisma } from '@documenso/prisma';
-
-import {
-  FREE_PLAN_LIMITS,
-  INACTIVE_PLAN_LIMITS,
-  PAID_PLAN_LIMITS,
-  SELFHOSTED_PLAN_LIMITS,
-} from './constants';
+import { FREE_PLAN_LIMITS, INACTIVE_PLAN_LIMITS, PAID_PLAN_LIMITS, SELFHOSTED_PLAN_LIMITS } from './constants';
 import { ERROR_CODES } from './errors';
 import type { TLimitsResponseSchema } from './schema';
 
@@ -19,10 +14,7 @@ export type GetServerLimitsOptions = {
   teamId: number;
 };
 
-export const getServerLimits = async ({
-  userId,
-  teamId,
-}: GetServerLimitsOptions): Promise<TLimitsResponseSchema> => {
+export const getServerLimits = async ({ userId, teamId }: GetServerLimitsOptions): Promise<TLimitsResponseSchema> => {
   const organisation = await prisma.organisation.findFirst({
     where: {
       teams: {
@@ -50,22 +42,27 @@ export const getServerLimits = async ({
   const remaining = structuredClone(FREE_PLAN_LIMITS);
 
   const subscription = organisation.subscription;
-  const maximumEnvelopeItemCount = organisation.organisationClaim.envelopeItemCount;
+
+  const baseValues = {
+    maximumEnvelopeItemCount: organisation.organisationClaim.envelopeItemCount,
+    maximumEnvelopeContentCount: organisation.organisationClaim.envelopeContentCount,
+    maximumEnvelopeContentImageCount: organisation.organisationClaim.envelopeContentImageCount,
+  };
 
   if (!IS_BILLING_ENABLED()) {
     return {
       quota: SELFHOSTED_PLAN_LIMITS,
       remaining: SELFHOSTED_PLAN_LIMITS,
-      maximumEnvelopeItemCount,
+      ...baseValues,
     };
   }
 
   // Bypass all limits even if plan expired for ENTERPRISE.
-  if (organisation.organisationClaimId === INTERNAL_CLAIM_ID.ENTERPRISE) {
+  if (organisation.organisationClaim.originalSubscriptionClaimId === INTERNAL_CLAIM_ID.ENTERPRISE) {
     return {
       quota: PAID_PLAN_LIMITS,
       remaining: PAID_PLAN_LIMITS,
-      maximumEnvelopeItemCount,
+      ...baseValues,
     };
   }
 
@@ -74,7 +71,16 @@ export const getServerLimits = async ({
     return {
       quota: INACTIVE_PLAN_LIMITS,
       remaining: INACTIVE_PLAN_LIMITS,
-      maximumEnvelopeItemCount,
+      ...baseValues,
+    };
+  }
+
+  // Early return for organisations created ahead of a paid checkout that are still awaiting payment.
+  if (isOrganisationPendingPayment(organisation)) {
+    return {
+      quota: INACTIVE_PLAN_LIMITS,
+      remaining: INACTIVE_PLAN_LIMITS,
+      ...baseValues,
     };
   }
 
@@ -84,7 +90,7 @@ export const getServerLimits = async ({
     return {
       quota: PAID_PLAN_LIMITS,
       remaining: PAID_PLAN_LIMITS,
-      maximumEnvelopeItemCount,
+      ...baseValues,
     };
   }
 
@@ -122,6 +128,6 @@ export const getServerLimits = async ({
   return {
     quota,
     remaining,
-    maximumEnvelopeItemCount,
+    ...baseValues,
   };
 };

@@ -23,9 +23,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@documenso/prisma', () => ({
   prisma: {
+    user: { findFirst: vi.fn().mockResolvedValue({ disabled: false }) },
     envelope: {
       findFirstOrThrow: mocks.findEnvelope,
-      findFirst: mocks.findCompletedEnvelope,
+      findFirst: (args: { where: { recipients?: { some?: unknown } } }) => args.where.recipients?.some ? mocks.findEnvelope(args) : mocks.findCompletedEnvelope(args),
       findUniqueOrThrow: mocks.findEnvelopeForNotification,
     },
     field: { findMany: mocks.findFields },
@@ -55,7 +56,7 @@ vi.mock('./with-locked-signing-session', () => {
       updateMany: mocks.updateDates,
     },
     signature: { upsert: mocks.storeSignature },
-    recipient: { update: mocks.updateRecipient },
+    recipient: { updateMany: mocks.updateRecipient },
     documentAuditLog: { create: mocks.createAudit },
   };
 
@@ -143,6 +144,7 @@ describe('completeDocumentWithToken', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.updateRecipient.mockResolvedValue({ count: 1 });
     mocks.findEnvelope.mockResolvedValue(envelope);
     mocks.verifyRecipient.mockResolvedValue(true);
     mocks.checkRateLimit.mockResolvedValue({ isLimited: false });
@@ -215,7 +217,7 @@ describe('completeDocumentWithToken', () => {
       update: expect.objectContaining({ recipientId: 1, typedSignature: intentSignature.value }),
     });
     expect(mocks.updateRecipient).toHaveBeenCalledWith({
-      where: { id: 1 },
+      where: { id: 1, signingStatus: { not: 'SIGNED' } },
       data: expect.objectContaining({ signingStatus: 'SIGNED', signedAt }),
     });
   });

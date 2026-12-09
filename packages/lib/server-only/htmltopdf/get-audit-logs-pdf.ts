@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 
-import { type SupportedLanguageCodes, isValidLanguageCode } from '../../constants/i18n';
+import { isValidLanguageCode, type SupportedLanguageCodes } from '../../constants/i18n';
 import { encryptSecondaryData } from '../crypto/encrypt';
 import { getBaseUrl, withPage } from './browser-manager';
 

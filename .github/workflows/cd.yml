@@ -212,7 +212,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
       - name: Run the signing permission regression
         env:
@@ -221,11 +221,12 @@ jobs:
           NEXTAUTH_SECRET: local-test-only-secret-12345678901234567890
           HUSKY: '0'
         run: |
+          npm install --global npm@11.19.1
           npm ci --no-audit
           npx --no-install prisma generate --schema packages/prisma/schema.prisma
           npx --no-install prisma migrate deploy --schema packages/prisma/schema.prisma
           cd packages/app-tests
-          npx --no-install playwright test e2e/api/trpc/share-document.spec.ts --project=api --workers=1 --retries=0 --reporter=line
+          CI=true npm run test:dev -- e2e/api/trpc/share-document.spec.ts --project=api --workers=1 --retries=0 --reporter=line
 
   # ─── 部署到 Production（main 分支）──────────────────────────
   deploy-production:
@@ -249,14 +250,50 @@ jobs:
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@v2
 
+      - name: Read production release state
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          service=contract-service-prod
+          location=(--project="$GCP_PROJECT_ID" --region="$CLOUD_RUN_REGION")
+          state=$(gcloud run services describe "$service" "${location[@]}" --format=json)
+          revision=$(jq -r '[.status.traffic[] | select(.percent == 100)][0].revisionName // empty' <<<"$state")
+          if [[ -z "$revision" ]]; then
+            echo "Production traffic is split. Finish the current rollout before deploying." >&2
+            exit 1
+          fi
+          live=$(gcloud run revisions describe "$revision" "${location[@]}" --format=json)
+          role=$(jq -r '[.spec.containers[0].env[]? | select(.name == "NEXT_PRIVATE_BULLMQ_RELEASE_ROLE")][0].value // "combined"' <<<"$live")
+          suffix="v${GITHUB_SHA:0:12}"
+          echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
+          source=$(jq -r '.metadata.labels["fc-source"] // empty' <<<"$live")
+          if [[ "$revision" == "$service-$suffix" ]]; then source="$GITHUB_SHA"; fi
+          echo "already_live=$([[ "$source" == "$GITHUB_SHA" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          if [[ "$role" == "web" ]]; then
+            worker=contract-service-prod-v222-worker
+            worker_state=$(gcloud run services describe "$worker" "${location[@]}" --format=json)
+            jq -e '.status.conditions[] | select(.type == "Ready" and .status == "True")' <<<"$worker_state" >/dev/null
+            if [[ "$source" != "$GITHUB_SHA" ]]; then
+              image="${GAR_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${GAR_REPOSITORY}/${IMAGE_NAME}:${GITHUB_SHA}"
+              gcloud run services update "$worker" "${location[@]}" --image="$image" --quiet
+            fi
+          fi
+
       - name: Deploy to Cloud Run (Production)
+        if: steps.release.outputs.already_live != 'true'
         id: deploy
         uses: google-github-actions/deploy-cloudrun@v2
         with:
           service: contract-service-prod
+          env_vars_update_strategy: merge
+          secrets_update_strategy: merge
+          labels: fc-source=${{ github.sha }}
           region: ${{ env.CLOUD_RUN_REGION }}
           image: ${{ env.GAR_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.GAR_REPOSITORY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
           flags: >-
+            --no-traffic
+            --revision-suffix=${{ steps.release.outputs.suffix }}
             --cpu=1
             --memory=2Gi
             --allow-unauthenticated
@@ -296,13 +333,12 @@ jobs:
             NEXT_PRIVATE_UPLOAD_SECRET_ACCESS_KEY=contract-prod-upload-secret-access-key:latest
             NEXT_PRIVATE_SIGNING_LOCAL_FILE_CONTENTS=contract-prod-signing-local-file-contents:latest
 
-      - name: Route Production traffic to latest revision
-        run: >-
-          gcloud run services update-traffic contract-service-prod
-          --project="${{ env.GCP_PROJECT_ID }}"
-          --region="${{ env.CLOUD_RUN_REGION }}"
-          --to-latest
-          --quiet
-
-      - name: Show Production URL
-        run: echo "Production deployed to ${{ steps.deploy.outputs.url }}"
+      - name: Route production traffic to the verified release
+        if: steps.release.outputs.already_live != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          location=(--project="$GCP_PROJECT_ID" --region="$CLOUD_RUN_REGION")
+          revision=$(gcloud run services describe contract-service-prod "${location[@]}" --format='value(status.latestReadyRevisionName)')
+          test "$revision" = "contract-service-prod-v${GITHUB_SHA:0:12}"
+          gcloud run services update-traffic contract-service-prod "${location[@]}" --to-revisions="$revision=100" --quiet

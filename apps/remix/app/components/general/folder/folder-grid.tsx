@@ -1,21 +1,20 @@
-import { useState } from 'react';
-
-import { Trans } from '@lingui/react/macro';
-import { FolderType } from '@prisma/client';
-import { FolderIcon, HomeIcon } from 'lucide-react';
-import { Link } from 'react-router';
-
 import { useCurrentOrganisation } from '@documenso/lib/client-only/providers/organisation';
 import { formatDocumentsPath, formatTemplatesPath } from '@documenso/lib/utils/teams';
 import { trpc } from '@documenso/trpc/react';
-import { type TFolderWithSubfolders } from '@documenso/trpc/server/folder-router/schema';
+import type { TFolderWithSubfolders } from '@documenso/trpc/server/folder-router/schema';
 import { Skeleton } from '@documenso/ui/primitives/skeleton';
+import { Trans } from '@lingui/react/macro';
+import { FolderType } from '@prisma/client';
+import { FolderIcon, HomeIcon } from 'lucide-react';
+import { useState } from 'react';
+import { Link } from 'react-router';
 
 import { FolderCreateDialog } from '~/components/dialogs/folder-create-dialog';
 import { FolderDeleteDialog } from '~/components/dialogs/folder-delete-dialog';
 import { FolderMoveDialog } from '~/components/dialogs/folder-move-dialog';
 import { FolderUpdateDialog } from '~/components/dialogs/folder-update-dialog';
 import { FolderCard, FolderCardEmpty } from '~/components/general/folder/folder-card';
+import { FolderSortDropdown, useFolderSort } from '~/components/general/folder/folder-sort-dropdown';
 import { useCurrentTeam } from '~/providers/team';
 
 import { EnvelopeUploadButton } from '../envelope/envelope-upload-button';
@@ -36,39 +35,38 @@ export const FolderGrid = ({ type, parentId }: FolderGridProps) => {
   const [isSettingsFolderOpen, setIsSettingsFolderOpen] = useState(false);
   const [folderToSettings, setFolderToSettings] = useState<TFolderWithSubfolders | null>(null);
 
+  const { sortFolders } = useFolderSort();
+
   const { data: foldersData, isPending } = trpc.folder.getFolders.useQuery({
     type,
     parentId,
   });
 
   const formatBreadCrumbPath = (folderId: string) => {
-    const rootPath =
-      type === FolderType.DOCUMENT ? formatDocumentsPath(team.url) : formatTemplatesPath(team.url);
+    const rootPath = type === FolderType.DOCUMENT ? formatDocumentsPath(team.url) : formatTemplatesPath(team.url);
 
     return `${rootPath}/f/${folderId}`;
   };
 
   const formatViewAllFoldersPath = () => {
-    const rootPath =
-      type === FolderType.DOCUMENT ? formatDocumentsPath(team.url) : formatTemplatesPath(team.url);
+    const rootPath = type === FolderType.DOCUMENT ? formatDocumentsPath(team.url) : formatTemplatesPath(team.url);
 
     return `${rootPath}/folders`;
   };
 
   const formatRootPath = () => {
-    return type === FolderType.DOCUMENT
-      ? formatDocumentsPath(team.url)
-      : formatTemplatesPath(team.url);
+    return type === FolderType.DOCUMENT ? formatDocumentsPath(team.url) : formatTemplatesPath(team.url);
   };
 
-  const pinnedFolders = foldersData?.folders.filter((folder) => folder.pinned) || [];
-  const unpinnedFolders = foldersData?.folders.filter((folder) => !folder.pinned) || [];
+  const sortedFolders = sortFolders(foldersData?.folders ?? []);
+  const pinnedFolders = sortedFolders.filter((folder) => folder.pinned);
+  const unpinnedFolders = sortedFolders.filter((folder) => !folder.pinned);
 
   return (
     <div>
       <div className="mb-4 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div
-          className="flex flex-1 items-center text-sm font-medium text-muted-foreground hover:text-muted-foreground/80"
+          className="flex flex-1 items-center font-medium text-muted-foreground text-sm hover:text-muted-foreground/80"
           data-testid="folder-grid-breadcrumbs"
         >
           <Link to={formatRootPath()} className="flex items-center">
@@ -104,6 +102,20 @@ export const FolderGrid = ({ type, parentId }: FolderGridProps) => {
 
           <FolderCreateDialog type={type} />
         </div>
+      </div>
+
+      <div className="mt-10 mb-4 flex items-center justify-between gap-4">
+        <h2 className="flex items-baseline gap-2 font-semibold text-base">
+          <Trans>Folders</Trans>
+
+          {isPending ? (
+            <Skeleton className="h-4 w-2 self-center" />
+          ) : sortedFolders.length > 0 ? (
+            <span className="font-normal text-muted-foreground text-sm">{sortedFolders.length}</span>
+          ) : null}
+        </h2>
+
+        {isPending ? <Skeleton className="h-4 w-16" /> : <FolderSortDropdown />}
       </div>
 
       {isPending ? (
@@ -190,7 +202,7 @@ export const FolderGrid = ({ type, parentId }: FolderGridProps) => {
             {foldersData.folders.length > 12 && (
               <div className="mt-2 flex items-center justify-center">
                 <Link
-                  className="text-sm font-medium text-muted-foreground hover:text-foreground"
+                  className="font-medium text-muted-foreground text-sm hover:text-foreground"
                   to={formatViewAllFoldersPath()}
                 >
                   View all folders

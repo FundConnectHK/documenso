@@ -3,11 +3,7 @@ import { getDocumentWithDetailsById } from '@documenso/lib/server-only/document/
 import { hasOnboardingIntentSigningProof } from '@documenso/lib/server-only/document/onboarding-intent-signing';
 
 import { authenticatedProcedure } from '../trpc';
-import {
-  ZGetDocumentRequestSchema,
-  ZGetDocumentResponseSchema,
-  getDocumentMeta,
-} from './get-document.types';
+import { getDocumentMeta, ZGetDocumentRequestSchema, ZGetDocumentResponseSchema } from './get-document.types';
 
 export const getDocumentRoute = authenticatedProcedure
   .meta(getDocumentMeta)

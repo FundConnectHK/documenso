@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@documenso/prisma', () => {
   const database = {
-    envelope: { findUnique: mocks.findTemplate, create: mocks.createEnvelope },
+    envelope: { findFirst: mocks.findTemplate, create: mocks.createEnvelope },
     documentMeta: { create: mocks.createMetadata },
     documentData: { findFirst: mocks.findSourceData },
   };
@@ -39,8 +39,9 @@ vi.mock('../../universal/upload/get-file.server', () => ({
   getFileServerSide: vi.fn().mockResolvedValue(new Uint8Array([1])),
 }));
 vi.mock('../../universal/upload/put-file.server', () => ({
-  putPdfFileServerSide: mocks.duplicatePdf,
+  putNormalizedPdfFileServerSide: mocks.duplicatePdf,
 }));
+vi.mock('../rate-limit/assert-organisation-rates-and-limits', () => ({ assertOrganisationRatesAndLimits: vi.fn() }));
 vi.mock('../webhooks/trigger/trigger-webhook', () => ({ triggerWebhook: vi.fn() }));
 
 const draft = {
@@ -57,6 +58,7 @@ beforeEach(() => {
   mocks.findTemplate.mockResolvedValue({
     id: 'envelope_template',
     secondaryId: 'template_1',
+    team: { organisationId: 'org_fixture' }, signatureLevel: 'SES', contents: [],
     title: 'Test template',
     authOptions: { globalAccessAuth: [], globalActionAuth: [] },
     envelopeItems: [{ id: 'item_1', documentDataId: 'file_1', title: 'Template' }],

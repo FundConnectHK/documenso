@@ -39,6 +39,7 @@ vi.mock('@lingui/core/macro', () => ({ msg: vi.fn(), t: vi.fn() }));
 vi.mock('@libpdf/core', () => ({
   PDF: {
     load: vi.fn().mockResolvedValue({
+      getPageCount: () => 1,
       flattenAll: vi.fn(),
       upgradeVersion: vi.fn(),
       save: vi.fn().mockResolvedValue(new Uint8Array([1])),
@@ -56,8 +57,8 @@ vi.mock('../../../universal/upload/put-file.server', () => ({
 }));
 vi.mock('../../../universal/upload/delete-file', () => ({ deleteFile: mocks.deleteFile }));
 vi.mock('../../../utils/logger', () => ({ logger: { warn: mocks.warn } }));
-vi.mock('../../../server-only/document/send-completed-email', () => ({
-  sendCompletedEmail: ({ io }: { io: Pick<JobRunIO, 'runTask'> }) =>
+vi.mock('../emails/send-document-completed-emails.handler', () => ({
+  run: ({ io }: { io: Pick<JobRunIO, 'runTask'> }) =>
     io.runTask('test-send-completed-email', async () => {
       await mocks.sendCompletedEmail();
     }),

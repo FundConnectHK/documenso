@@ -1,6 +1,3 @@
-import { z } from 'zod';
-import { zfd } from 'zod-form-data';
-
 import { ZEnvelopeExpirationPeriod } from '@documenso/lib/constants/envelope-expiration';
 import { ZDocumentEmailSettingsSchema } from '@documenso/lib/types/document-email';
 import { ZDocumentFormValuesSchema } from '@documenso/lib/types/document-form-values';
@@ -18,7 +15,9 @@ import {
 } from '@documenso/lib/types/document-meta';
 import { ZEnvelopeAttachmentTypeSchema } from '@documenso/lib/types/envelope-attachment';
 import { ZFieldMetaPrefillFieldsSchema } from '@documenso/lib/types/field-meta';
-import { ZRecipientEmailSchema } from '@documenso/lib/types/recipient';
+import { ZRecipientEmailSchema, ZRecipientSigningOrderSchema } from '@documenso/lib/types/recipient';
+import { z } from 'zod';
+import { zfd } from 'zod-form-data';
 
 import { zfdFile, zodFormData } from '../../utils/zod-form-data';
 import type { TrpcRouteMeta } from '../trpc';
@@ -45,7 +44,7 @@ export const ZUseEnvelopePayloadSchema = z.object({
         id: z.number().describe('The ID of the recipient in the template.'),
         email: ZRecipientEmailSchema,
         name: z.string().max(255).optional(),
-        signingOrder: z.number().optional(),
+        signingOrder: ZRecipientSigningOrderSchema.optional(),
       }),
     )
     .describe('The information of the recipients to create the document with.')
@@ -54,6 +53,13 @@ export const ZUseEnvelopePayloadSchema = z.object({
     .boolean()
     .describe('Whether to create the document as pending and distribute it to recipients.')
     .optional(),
+  includeContents: z
+    .boolean()
+    .optional()
+    .default(true)
+    .describe(
+      'Whether to copy the contents (text, shapes, images, etc.) from the template to the created document. Defaults to true.',
+    ),
   customDocumentData: z
     .array(
       z.object({
@@ -67,9 +73,7 @@ export const ZUseEnvelopePayloadSchema = z.object({
           .describe('The envelope item ID from the template to replace with the uploaded file.'),
       }),
     )
-    .describe(
-      'Map uploaded files to specific envelope items in the template. If not provided, files will be ignored.',
-    )
+    .describe('Map uploaded files to specific envelope items in the template. If not provided, files will be ignored.')
     .optional(),
   folderId: z
     .string()
@@ -125,6 +129,9 @@ export const ZUseEnvelopeResponseSchema = z.object({
   recipients: ZRecipientWithSigningUrlSchema.array(),
 });
 
-export type TUseEnvelopePayload = z.infer<typeof ZUseEnvelopePayloadSchema>;
+/**
+ * The payload as a caller sends it, i.e. before defaults are applied.
+ */
+export type TUseEnvelopePayload = z.input<typeof ZUseEnvelopePayloadSchema>;
 export type TUseEnvelopeRequest = z.infer<typeof ZUseEnvelopeRequestSchema>;
 export type TUseEnvelopeResponse = z.infer<typeof ZUseEnvelopeResponseSchema>;

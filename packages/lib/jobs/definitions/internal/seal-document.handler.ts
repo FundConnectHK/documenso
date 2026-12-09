@@ -1,19 +1,14 @@
-import { PDFDocument } from '@cantoo/pdf-lib';
-import { PDF } from '@libpdf/core';
-import type { DocumentData, Envelope, EnvelopeItem, Field } from '@prisma/client';
-import {
-  DocumentStatus,
-  EnvelopeType,
-  RecipientRole,
-  SigningStatus,
-  WebhookTriggerEvents,
-} from '@prisma/client';
-import { nanoid } from 'nanoid';
 import path from 'node:path';
 import { groupBy } from 'remeda';
 
+import { PDFDocument } from '@cantoo/pdf-lib';
+import { finalizeTspEnvelopeCompletion } from '@documenso/ee/server-only/signing/csc/finalize-tsp-completion';
 import { prisma } from '@documenso/prisma';
 import { signPdf } from '@documenso/signing';
+import { PDF } from '@libpdf/core';
+import type { DocumentData, Envelope, EnvelopeContent, EnvelopeItem, Field } from '@prisma/client';
+import { DocumentStatus, EnvelopeType, RecipientRole, SigningStatus, WebhookTriggerEvents } from '@prisma/client';
+import { nanoid } from 'nanoid';
 
 import { NEXT_PRIVATE_USE_PLAYWRIGHT_PDF } from '../../../constants/app';
 import {
@@ -21,7 +16,7 @@ import {
   ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN,
 } from '../../../constants/onboarding';
 import { AppError, AppErrorCode } from '../../../errors/app-error';
-import { sendCompletedEmail } from '../../../server-only/document/send-completed-email';
+import { loadContentImages } from '../../../server-only/data-content/load-content-images';
 import { getAuditLogsPdf } from '../../../server-only/htmltopdf/get-audit-logs-pdf';
 import { getCertificatePdf } from '../../../server-only/htmltopdf/get-certificate-pdf';
 import { addRejectionStampToPdf } from '../../../server-only/pdf/add-rejection-stamp-to-pdf';
@@ -29,18 +24,13 @@ import { generateAuditLogPdf } from '../../../server-only/pdf/generate-audit-log
 import { generateCertificatePdf } from '../../../server-only/pdf/generate-certificate-pdf';
 import { getLastPageDimensions } from '../../../server-only/pdf/get-page-size';
 import { insertFieldInPDFV1 } from '../../../server-only/pdf/insert-field-in-pdf-v1';
-import { insertFieldInPDFV2 } from '../../../server-only/pdf/insert-field-in-pdf-v2';
+import { insertPageOverlays } from '../../../server-only/pdf/insert-page-overlay';
 import { legacy_insertFieldInPDF } from '../../../server-only/pdf/legacy-insert-field-in-pdf';
 import { getTeamSettings } from '../../../server-only/team/get-team-settings';
 import { triggerWebhook } from '../../../server-only/webhooks/trigger/trigger-webhook';
-import {
-  DOCUMENT_AUDIT_LOG_TYPE,
-  type TDocumentAuditLog,
-} from '../../../types/document-audit-logs';
-import {
-  ZWebhookDocumentSchema,
-  mapEnvelopeToWebhookDocumentPayload,
-} from '../../../types/webhook-payload';
+import { DOCUMENT_AUDIT_LOG_TYPE, type TDocumentAuditLog } from '../../../types/document-audit-logs';
+import { isTspEnvelope } from '../../../types/signature-level';
+import { mapEnvelopeToWebhookDocumentPayload, ZWebhookDocumentSchema } from '../../../types/webhook-payload';
 import { prefixedId } from '../../../universal/id';
 import { deleteFile } from '../../../universal/upload/delete-file';
 import { getFileServerSide } from '../../../universal/upload/get-file.server';
@@ -50,16 +40,11 @@ import { isDocumentCompleted } from '../../../utils/document';
 import { createDocumentAuditLogData } from '../../../utils/document-audit-logs';
 import { mapDocumentIdToSecondaryId } from '../../../utils/envelope';
 import { logger } from '../../../utils/logger';
+import { run as sendDocumentCompletedEmails } from '../emails/send-document-completed-emails.handler';
 import type { JobRunIO } from '../../client/_internal/job';
 import type { TSealDocumentJobDefinition } from './seal-document';
 
-export const run = async ({
-  payload,
-  io,
-}: {
-  payload: TSealDocumentJobDefinition;
-  io: JobRunIO;
-}) => {
+export const run = async ({ payload, io }: { payload: TSealDocumentJobDefinition; io: JobRunIO }) => {
   const { documentId, sendEmail = true, isResealing = false, requestMetadata } = payload;
 
   // The queue checkpoints this ID before the PDF transaction. It lets the
@@ -95,28 +80,23 @@ export const run = async ({
                 signature: true,
               },
             },
+            contents: true,
           },
         },
       },
     });
 
-    const isOnboardingIntent = ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN.test(
-      envelope.externalId ?? '',
-    );
+    const isOnboardingIntent = ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN.test(envelope.externalId ?? '');
     const publishOnce =
-      isOnboardingIntent ||
-      FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(envelope.externalId ?? '');
+      isOnboardingIntent || FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(envelope.externalId ?? '');
     if (
       publishOnce &&
-      (envelope.status !== DocumentStatus.PENDING ||
-        envelope.deletedAt ||
-        envelope.signingRevokedAt)
+      (envelope.status !== DocumentStatus.PENDING || envelope.deletedAt || envelope.signingRevokedAt)
     ) {
       if (
         !envelope.deletedAt &&
         !envelope.signingRevokedAt &&
-        (envelope.status === DocumentStatus.COMPLETED ||
-          envelope.status === DocumentStatus.REJECTED)
+        (envelope.status === DocumentStatus.COMPLETED || envelope.status === DocumentStatus.REJECTED)
       ) {
         const publication = await prisma.documentAuditLog.findFirst({
           where: {
@@ -160,8 +140,7 @@ export const run = async ({
     const isComplete =
       envelope.recipients.some((recipient) => recipient.signingStatus === SigningStatus.REJECTED) ||
       envelope.recipients.every(
-        (recipient) =>
-          recipient.signingStatus === SigningStatus.SIGNED || recipient.role === RecipientRole.CC,
+        (recipient) => recipient.signingStatus === SigningStatus.SIGNED || recipient.role === RecipientRole.CC,
       );
 
     if (!isComplete) {
@@ -178,9 +157,7 @@ export const run = async ({
       throw new Error(`Document ${envelope.id} has no envelope items`);
     }
 
-    const recipientsWithoutCCers = envelope.recipients.filter(
-      (recipient) => recipient.role !== RecipientRole.CC,
-    );
+    const recipientsWithoutCCers = envelope.recipients.filter((recipient) => recipient.role !== RecipientRole.CC);
 
     // Determine if the document has been rejected by checking if any recipient has rejected it
     const rejectedRecipient = recipientsWithoutCCers.find(
@@ -235,6 +212,33 @@ export const run = async ({
 
     const finalEnvelopeStatus = isRejected ? DocumentStatus.REJECTED : DocumentStatus.COMPLETED;
 
+    if (isTspEnvelope(envelope)) {
+      if (isResealing) {
+        throw new AppError(AppErrorCode.NOT_SETUP, {
+          message: 'Re-sealing TSP envelopes is not supported — recipient signatures cannot be regenerated externally.',
+        });
+      }
+
+      if (isRejected) {
+        throw new AppError(AppErrorCode.NOT_SETUP, {
+          message:
+            'TSP envelope rejection is not supported in V1 — rejection stamps would invalidate PAdES signatures.',
+        });
+      }
+
+      await finalizeTspEnvelopeCompletion({
+        envelope,
+        envelopeCompletedAuditLog,
+        requestMetadata,
+      });
+
+      return {
+        envelopeId: envelope.id,
+        envelopeStatus: envelope.status,
+        isRejected,
+      };
+    }
+
     // Pre-fetch all PDF data so we can read dimensions and pass it
     // to decorateAndSignPdf without fetching again.
     const prefetchedItems = await Promise.all(
@@ -254,13 +258,18 @@ export const run = async ({
     const newDocumentData: Array<{ oldDocumentDataId: string; newDocumentDataId: string }> = [];
 
     for (const { envelopeItem, pdfData } of prefetchedItems) {
-      const envelopeItemFields = envelope.envelopeItems.find(
-        (item) => item.id === envelopeItem.id,
-      )?.field;
+      const originalEnvelopeItem = envelope.envelopeItems.find((item) => item.id === envelopeItem.id);
 
-      if (!envelopeItemFields) {
+      if (!originalEnvelopeItem) {
         throw new Error(`Envelope item fields not found for envelope item ${envelopeItem.id}`);
       }
+
+      const envelopeItemFields = originalEnvelopeItem.field;
+
+      // Contents are inserted into the PDF when the envelope is sent, so the
+      // current bytes already carry them and must not be drawn again. Only a
+      // reseal starts over from the `initialData` and has to reinsert them.
+      const envelopeItemContents = isResealing ? originalEnvelopeItem.contents : [];
 
       let certificateDoc: PDF | null = null;
       let auditLogDoc: PDF | null = null;
@@ -323,6 +332,7 @@ export const run = async ({
         envelope,
         envelopeItem,
         envelopeItemFields,
+        envelopeItemContents,
         isRejected,
         rejectionReason,
         pdfData,
@@ -436,9 +446,7 @@ export const run = async ({
     });
 
     await triggerWebhook({
-      event: isRejected
-        ? WebhookTriggerEvents.DOCUMENT_REJECTED
-        : WebhookTriggerEvents.DOCUMENT_COMPLETED,
+      event: isRejected ? WebhookTriggerEvents.DOCUMENT_REJECTED : WebhookTriggerEvents.DOCUMENT_COMPLETED,
       ...webhook,
       retryWith: io,
     });
@@ -452,20 +460,13 @@ export const run = async ({
     }
 
     if (shouldSendCompletedEmail) {
-      await sendCompletedEmail({
-        id: { type: 'envelopeId', id: envelopeId },
-        requestMetadata,
-        io,
-      });
+      await sendDocumentCompletedEmails({ payload: { envelopeId, requestMetadata }, io });
     }
   };
 
   // The PDF is committed. The business callback and optional email can fail
   // independently. Successful steps are cached when the job runner retries.
-  const [webhook, email] = await Promise.allSettled([
-    enqueueCompletionWebhook(),
-    notifyCompleted(),
-  ]);
+  const [webhook, email] = await Promise.allSettled([enqueueCompletionWebhook(), notifyCompleted()]);
 
   if (webhook.status === 'rejected') {
     throw webhook.reason;
@@ -479,6 +480,7 @@ type DecorateAndSignPdfOptions = {
   envelope: Pick<Envelope, 'id' | 'title' | 'useLegacyFieldInsertion' | 'internalVersion'>;
   envelopeItem: EnvelopeItem & { documentData: DocumentData };
   envelopeItemFields: Field[];
+  envelopeItemContents: EnvelopeContent[];
   isRejected: boolean;
   rejectionReason: string;
   pdfData: Uint8Array;
@@ -493,6 +495,7 @@ const decorateAndSignPdf = async ({
   envelope,
   envelopeItem,
   envelopeItemFields,
+  envelopeItemContents,
   isRejected,
   rejectionReason,
   pdfData,
@@ -506,10 +509,8 @@ const decorateAndSignPdf = async ({
   // Upgrade to PDF 1.7 for better compatibility with signing
   pdfDoc.upgradeVersion('1.7');
 
-  // Add rejection stamp if the document is rejected
-  if (isRejected) {
-    await addRejectionStampToPdf(pdfDoc, rejectionReason);
-  }
+  // Taken before the certificate and audit log pages are appended.
+  const documentPageCount = pdfDoc.getPageCount();
 
   if (certificateDoc) {
     await pdfDoc.copyPagesFrom(
@@ -548,56 +549,19 @@ const decorateAndSignPdf = async ({
 
   // Handle V2 envelope insertions.
   if (envelope.internalVersion === 2) {
-    const fieldsGroupedByPage = groupBy(envelopeItemFields, (field) => field.page);
+    const images = await loadContentImages(envelopeItemContents);
 
-    for (const [pageNumber, fields] of Object.entries(fieldsGroupedByPage)) {
-      const page = pdfDoc.getPage(Number(pageNumber) - 1);
+    await insertPageOverlays({
+      pdfDoc,
+      fields: envelopeItemFields,
+      contents: envelopeItemContents,
+      images,
+    });
+  }
 
-      if (!page) {
-        throw new Error(`Page ${pageNumber} does not exist`);
-      }
-
-      const pageWidth = page.width;
-      const pageHeight = page.height;
-
-      const overlayBytes = await insertFieldInPDFV2({
-        pageWidth,
-        pageHeight,
-        fields,
-      });
-
-      const overlayPdf = await PDF.load(overlayBytes);
-
-      const embeddedPage = await pdfDoc.embedPage(overlayPdf, 0);
-
-      // Rotate the page to the orientation that the react-pdf renders on the frontend.
-      let translateX = 0;
-      let translateY = 0;
-
-      switch (page.rotation) {
-        case 90:
-          translateX = pageHeight;
-          translateY = 0;
-          break;
-        case 180:
-          translateX = pageWidth;
-          translateY = pageHeight;
-          break;
-        case 270:
-          translateX = 0;
-          translateY = pageWidth;
-          break;
-      }
-
-      // Draw the overlay on the page
-      page.drawPage(embeddedPage, {
-        x: translateX,
-        y: translateY,
-        rotate: {
-          angle: page.rotation,
-        },
-      });
-    }
+  // Stamped after the fields and contents so opaque contents cannot hide it.
+  if (isRejected) {
+    await addRejectionStampToPdf(pdfDoc, rejectionReason, { pageCount: documentPageCount });
   }
 
   // Re-flatten the form to handle our checkbox and radio fields that

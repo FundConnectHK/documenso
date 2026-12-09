@@ -2,9 +2,9 @@ import { duplicateEnvelope } from '@documenso/lib/server-only/envelope/duplicate
 
 import { authenticatedProcedure } from '../trpc';
 import {
+  duplicateDocumentMeta,
   ZDuplicateDocumentRequestSchema,
   ZDuplicateDocumentResponseSchema,
-  duplicateDocumentMeta,
 } from './duplicate-document.types';
 
 export const duplicateDocumentRoute = authenticatedProcedure
@@ -28,6 +28,7 @@ export const duplicateDocumentRoute = authenticatedProcedure
       },
       userId: user.id,
       teamId,
+      requestMetadata: ctx.metadata,
     });
 
     return {

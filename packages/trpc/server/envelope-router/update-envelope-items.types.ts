@@ -1,7 +1,6 @@
 import { SigningViewMode } from '@prisma/client';
-import { z } from 'zod';
-
 import EnvelopeItemSchema from '@documenso/prisma/generated/zod/modelSchema/EnvelopeItemSchema';
+import { z } from 'zod';
 
 import { ZDocumentTitleSchema } from '../document-router/schema';
 import type { TrpcRouteMeta } from '../trpc';

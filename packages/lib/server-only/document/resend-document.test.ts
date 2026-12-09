@@ -28,7 +28,7 @@ vi.mock('@lingui/core/macro', () => ({ msg: vi.fn(), t: vi.fn() }));
 vi.mock('../../client-only/providers/i18n-server', () => ({
   getI18nInstance: async () => ({ _: () => 'Test reminder' }),
 }));
-vi.mock('../../constants/app', () => ({ NEXT_PUBLIC_WEBAPP_URL: vi.fn() }));
+vi.mock('../../constants/app', () => ({ IS_DOCUMENSO_CLOUD: () => false,  NEXT_PUBLIC_WEBAPP_URL: vi.fn() }));
 vi.mock('@documenso/lib/constants/envelope-expiration', () => ({
   resolveExpiresAt: () => new Date(),
 }));
@@ -41,16 +41,18 @@ vi.mock('../../types/webhook-payload', () => ({
 }));
 vi.mock('../../utils/render-email-with-i18n', () => ({ renderEmailWithI18N: vi.fn() }));
 vi.mock('../email/get-email-context', () => ({
-  getEmailContext: async () => ({ senderEmail: 'sender@example.test' }),
+  getEmailContext: async () => ({ senderEmail: 'sender@example.test', emailTransport: { sendMail: mocks.sendMail }, claims: { flags: {} }, settings: { includeSenderDetails: false } }),
 }));
 vi.mock('../envelope/get-envelope-by-id', () => ({
   getEnvelopeWhereInput: vi.fn().mockResolvedValue({ envelopeWhereInput: {} }),
 }));
+vi.mock('../rate-limit/assert-organisation-rates-and-limits', () => ({ assertOrganisationRatesAndLimits: vi.fn() }));
 vi.mock('../webhooks/trigger/trigger-webhook', () => ({ triggerWebhook: vi.fn() }));
 vi.mock('@documenso/prisma', () => ({
   prisma: {
     user: { findFirstOrThrow: vi.fn().mockResolvedValue({ id: 10, email: 'sender@example.test' }) },
-    envelope: { findUnique: mocks.findEnvelope },
+    envelope: { findUnique: mocks.findEnvelope, findFirst: mocks.findEnvelope },
+    recipient: { update: vi.fn(), updateMany: vi.fn() },
     documentAuditLog: { create: vi.fn() },
     $transaction: (run: (tx: unknown) => Promise<unknown>) =>
       run({
@@ -82,6 +84,7 @@ const envelope = {
   id: 'envelope_formal',
   secondaryId: 'document_42',
   teamId: 54,
+  team: { organisation: { organisationClaim: { recipientCount: 10 } } },
   externalId: `service-core-formal-onboarding-v1-generic-42-${'a'.repeat(64)}`,
   status: DocumentStatus.PENDING,
   documentMeta: {},

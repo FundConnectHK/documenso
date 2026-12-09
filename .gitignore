@@ -77,3 +77,6 @@ tmp/
 
 # one-off GitHub Actions env secrets (never commit)
 .github-deploy-secrets.env
+
+# opencode
+.opencode/package-lock.json

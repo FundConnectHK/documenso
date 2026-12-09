@@ -33,6 +33,7 @@ export const getRecipientCompletionView = async ({
       authOptions: true,
       envelope: {
         select: {
+          user: { select: { disabled: true } },
           title: true,
           type: true,
           status: true,
@@ -59,6 +60,9 @@ export const getRecipientCompletionView = async ({
   }
 
   const { envelope } = recipient;
+  if (envelope.status === DocumentStatus.CANCELLED || envelope.user.disabled) {
+    return null;
+  }
   const requiresVerification = requiresRecipientPdfVerification(envelope, recipient);
   const isDocumentAccessValid = await isRecipientAuthorized({
     type: 'ACCESS',

@@ -1,6 +1,4 @@
-import { DocumentSigningOrder, DocumentStatus, EnvelopeType, SigningStatus } from '@prisma/client';
-import { z } from 'zod';
-
+import { isRecipientExpired } from '../../utils/recipients';
 import { prisma } from '@documenso/prisma';
 import DocumentMetaSchema from '@documenso/prisma/generated/zod/modelSchema/DocumentMetaSchema';
 import EnvelopeItemSchema from '@documenso/prisma/generated/zod/modelSchema/EnvelopeItemSchema';
@@ -8,14 +6,20 @@ import EnvelopeSchema from '@documenso/prisma/generated/zod/modelSchema/Envelope
 import SignatureSchema from '@documenso/prisma/generated/zod/modelSchema/SignatureSchema';
 import TeamSchema from '@documenso/prisma/generated/zod/modelSchema/TeamSchema';
 import UserSchema from '@documenso/prisma/generated/zod/modelSchema/UserSchema';
+import { DocumentSigningOrder, DocumentStatus, EnvelopeType, SigningStatus } from '@prisma/client';
+import { z } from 'zod';
 
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import type { TDocumentAuthMethods } from '../../types/document-auth';
+import { ZEnvelopeContentSchema } from '../../types/envelope-content';
 import { ZEnvelopeFieldSchema, ZFieldSchema } from '../../types/field';
 import { ZRecipientLiteSchema } from '../../types/recipient';
+import { isTspEnvelope } from '../../types/signature-level';
+import { isRecipientTurnBySigningOrder } from '../../utils/recipient-groups';
 import { getRecipientSigningRedirectUrl } from '../../utils/document';
 import { isRecipientAuthorized } from '../document/is-recipient-authorized';
 import { getTeamSettings } from '../team/get-team-settings';
+import { assertSenderNotDisabled } from '../user/assert-user-not-disabled';
 
 export type GetRecipientEnvelopeByTokenOptions = {
   token: string;
@@ -37,6 +41,7 @@ export const ZEnvelopeForSigningResponse = z.object({
     authOptions: true,
     userId: true,
     teamId: true,
+    signatureLevel: true,
   }).extend({
     documentMeta: DocumentMetaSchema.pick({
       signingOrder: true,
@@ -58,6 +63,8 @@ export const ZEnvelopeForSigningResponse = z.object({
       name: true,
       documentDeletedAt: true,
       expired: true,
+      expiresAt: true,
+      expirationNotifiedAt: true,
       signedAt: true,
       authOptions: true,
       signingOrder: true,
@@ -72,6 +79,8 @@ export const ZEnvelopeForSigningResponse = z.object({
         }).array(),
       })
       .array(),
+
+    contents: ZEnvelopeContentSchema.array(),
 
     envelopeItems: EnvelopeItemSchema.pick({
       envelopeId: true,
@@ -107,6 +116,8 @@ export const ZEnvelopeForSigningResponse = z.object({
     name: true,
     documentDeletedAt: true,
     expired: true,
+    expiresAt: true,
+    expirationNotifiedAt: true,
     signedAt: true,
     authOptions: true,
     token: true,
@@ -129,6 +140,7 @@ export const ZEnvelopeForSigningResponse = z.object({
   }).nullable(),
 
   isCompleted: z.boolean(),
+  isExpired: z.boolean(),
   isRejected: z.boolean(),
   isRecipientsTurn: z.boolean(),
 
@@ -184,6 +196,7 @@ export const getEnvelopeForRecipientSigning = async ({
         },
       },
       documentMeta: true,
+      contents: true,
       recipients: {
         include: {
           fields: {
@@ -226,6 +239,8 @@ export const getEnvelopeForRecipientSigning = async ({
     });
   }
 
+  await assertSenderNotDisabled({ userId: envelope.userId });
+
   const documentAccessValid = await isRecipientAuthorized({
     type: 'ACCESS',
     documentAuthOptions: envelope.authOptions,
@@ -258,21 +273,9 @@ export const getEnvelopeForRecipientSigning = async ({
     },
   });
 
-  let isRecipientsTurn = true;
-
-  const currentRecipientIndex = envelope.recipients.findIndex((r) => r.token === token);
-
-  if (
-    envelope.documentMeta.signingOrder === DocumentSigningOrder.SEQUENTIAL &&
-    currentRecipientIndex !== -1
-  ) {
-    for (let i = 0; i < currentRecipientIndex; i++) {
-      if (envelope.recipients[i].signingStatus !== SigningStatus.SIGNED) {
-        isRecipientsTurn = false;
-        break;
-      }
-    }
-  }
+  const isRecipientsTurn =
+    envelope.documentMeta.signingOrder !== DocumentSigningOrder.SEQUENTIAL ||
+    isRecipientTurnBySigningOrder(envelope.recipients, recipient, { strictlySequential: isTspEnvelope(envelope) });
 
   const sender = settings.includeSenderDetails
     ? {
@@ -299,12 +302,9 @@ export const getEnvelopeForRecipientSigning = async ({
     recipient,
     recipientSignature,
     isRecipientsTurn,
-    isCompleted:
-      recipient.signingStatus === SigningStatus.SIGNED ||
-      envelope.status === DocumentStatus.COMPLETED,
-    isRejected:
-      recipient.signingStatus === SigningStatus.REJECTED ||
-      envelope.status === DocumentStatus.REJECTED,
+    isCompleted: recipient.signingStatus === SigningStatus.SIGNED || envelope.status === DocumentStatus.COMPLETED,
+    isExpired: isRecipientExpired(recipient),
+    isRejected: recipient.signingStatus === SigningStatus.REJECTED || envelope.status === DocumentStatus.REJECTED,
     sender,
     settings: {
       includeSenderDetails: settings.includeSenderDetails,

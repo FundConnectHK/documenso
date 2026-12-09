@@ -1,11 +1,11 @@
-import { EnvelopeType } from '@prisma/client';
-
 import { prisma } from '@documenso/prisma';
+import { EnvelopeType } from '@prisma/client';
 
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import type { TDocumentAuthMethods } from '../../types/document-auth';
 import { getRecipientSigningRedirectUrl } from '../../utils/document';
 import { mapSecondaryIdToDocumentId } from '../../utils/envelope';
+import { assertSenderNotDisabled } from '../user/assert-user-not-disabled';
 import { isRecipientAuthorized } from './is-recipient-authorized';
 
 export interface GetDocumentAndSenderByTokenOptions {
@@ -129,6 +129,8 @@ export const getDocumentAndSenderByToken = async ({
   if (!recipient) {
     throw new Error('Missing recipient');
   }
+
+  await assertSenderNotDisabled({ userId: result.userId });
 
   let documentAccessValid = true;
 

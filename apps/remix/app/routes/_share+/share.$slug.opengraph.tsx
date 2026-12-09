@@ -1,9 +1,8 @@
-import satori from 'satori';
-import { P, match } from 'ts-pattern';
-
 import { NEXT_PUBLIC_WEBAPP_URL } from '@documenso/lib/constants/app';
 import { getRecipientOrSenderByShareLinkSlug } from '@documenso/lib/server-only/document/get-recipient-or-sender-by-share-link-slug';
 import { svgToPng } from '@documenso/lib/utils/images/svg-to-png';
+import satori from 'satori';
+import { match, P } from 'ts-pattern';
 
 import type { Route } from './+types/share.$slug.opengraph';
 
@@ -30,15 +29,9 @@ export const loader = async ({ params }: Route.LoaderArgs) => {
   const baseUrl = NEXT_PUBLIC_WEBAPP_URL();
 
   const [interSemiBold, interRegular, caveatRegular] = await Promise.all([
-    fetch(new URL(`${baseUrl}/fonts/inter-semibold.ttf`, import.meta.url)).then(async (res) =>
-      res.arrayBuffer(),
-    ),
-    fetch(new URL(`${baseUrl}/fonts/inter-regular.ttf`, import.meta.url)).then(async (res) =>
-      res.arrayBuffer(),
-    ),
-    fetch(new URL(`${baseUrl}/fonts/caveat-regular.ttf`, import.meta.url)).then(async (res) =>
-      res.arrayBuffer(),
-    ),
+    fetch(new URL(`${baseUrl}/fonts/inter-semibold.ttf`, import.meta.url)).then(async (res) => res.arrayBuffer()),
+    fetch(new URL(`${baseUrl}/fonts/inter-regular.ttf`, import.meta.url)).then(async (res) => res.arrayBuffer()),
+    fetch(new URL(`${baseUrl}/fonts/caveat-regular.ttf`, import.meta.url)).then(async (res) => res.arrayBuffer()),
   ]);
 
   const recipientOrSender = await getRecipientOrSenderByShareLinkSlug({
@@ -93,6 +86,7 @@ export const loader = async ({ params }: Route.LoaderArgs) => {
         <div
           style={{
             position: 'absolute',
+            boxSizing: 'border-box',
             padding: '24px 48px',
             display: 'flex',
             alignItems: 'center',
@@ -118,6 +112,7 @@ export const loader = async ({ params }: Route.LoaderArgs) => {
         <p
           style={{
             position: 'absolute',
+            boxSizing: 'border-box',
             padding: '24px 48px',
             marginTop: '-8px',
             display: 'flex',
@@ -149,6 +144,8 @@ export const loader = async ({ params }: Route.LoaderArgs) => {
         <h2
           style={{
             fontSize: '20px',
+            // Pinned so the heading stays level with the "Join Documenso" text baked into the frame image.
+            marginTop: 20,
             color: '#828282',
             fontFamily: 'Inter',
             fontWeight: 700,

@@ -1,10 +1,7 @@
 import { duplicateEnvelope } from '@documenso/lib/server-only/envelope/duplicate-envelope';
 
 import { authenticatedProcedure } from '../trpc';
-import {
-  ZSaveAsTemplateRequestSchema,
-  ZSaveAsTemplateResponseSchema,
-} from './save-as-template.types';
+import { ZSaveAsTemplateRequestSchema, ZSaveAsTemplateResponseSchema } from './save-as-template.types';
 
 export const saveAsTemplateRoute = authenticatedProcedure
   .input(ZSaveAsTemplateRequestSchema)
@@ -26,6 +23,7 @@ export const saveAsTemplateRoute = authenticatedProcedure
         type: 'envelopeId',
         id: envelopeId,
       },
+      requestMetadata: ctx.metadata,
       overrides: {
         duplicateAsTemplate: true,
         includeRecipients,

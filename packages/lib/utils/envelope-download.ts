@@ -1,15 +1,18 @@
-import type { EnvelopeItem } from '@prisma/client';
-
 import type { DocumentDataVersion } from '@documenso/lib/types/document';
+import type { EnvelopeItem } from '@prisma/client';
 
 import { NEXT_PUBLIC_WEBAPP_URL } from '../constants/app';
 
+/**
+ * `pending` is only supported when there is no recipient token (team/owner-side downloads
+ * via the session-authed file route). The recipient-token route does not accept `pending`.
+ */
 export type EnvelopeItemPdfUrlOptions =
   | {
       type: 'download';
       envelopeItem: Pick<EnvelopeItem, 'id' | 'envelopeId'>;
       token: string | undefined;
-      version: 'original' | 'signed';
+      version: 'original' | 'signed' | 'pending';
       presignToken?: undefined;
     }
   | {
@@ -83,4 +86,34 @@ export const getDocumentDataUrlForPdfViewer = (options: DocumentDataUrlOptions):
   }
 
   return getDocumentDataUrl(options);
+};
+
+export type DataContentImageUrlOptions = {
+  envelopeId: string;
+  dataContentId: string;
+  token: string | undefined;
+  presignToken?: string | undefined;
+};
+
+/**
+ * A data content is immutable (replacing an image creates a new one), so the
+ * URL is content addressed by `dataContentId` and hard cached like
+ * `getDocumentDataUrl`.
+ */
+export const getDataContentImageUrl = (options: DataContentImageUrlOptions) => {
+  const { envelopeId, dataContentId, token, presignToken } = options;
+
+  const partialUrl = `envelope/${envelopeId}/dataContent/${dataContentId}/image`;
+
+  if (token) {
+    return `${NEXT_PUBLIC_WEBAPP_URL()}/api/files/token/${token}/${partialUrl}`;
+  }
+
+  const baseUrl = `${NEXT_PUBLIC_WEBAPP_URL()}/api/files/${partialUrl}`;
+
+  if (presignToken) {
+    return `${baseUrl}?presignToken=${presignToken}`;
+  }
+
+  return baseUrl;
 };

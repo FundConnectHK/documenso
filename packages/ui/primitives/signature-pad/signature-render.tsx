@@ -1,8 +1,9 @@
+import { isBase64Image, SIGNATURE_CANVAS_DPI } from '@documenso/lib/constants/signatures';
 import { useEffect, useRef } from 'react';
 
-import { SIGNATURE_CANVAS_DPI, isBase64Image } from '@documenso/lib/constants/signatures';
-
 import { cn } from '../../lib/utils';
+
+const SIGNATURE_FONT_FAMILY = 'Caveat';
 
 export type SignatureRenderProps = {
   className?: string;
@@ -21,28 +22,21 @@ export const SignatureRender = ({ className, value }: SignatureRenderProps) => {
       return;
     }
 
-    const ctx = $el.current.getContext('2d', { willReadFrequently: true });
+    const ctx = $el.current.getContext('2d');
 
     if (!ctx) {
       return;
     }
 
-    // Ensure canvas has valid dimensions
-    if ($el.current.width === 0 || $el.current.height === 0) {
-      $el.current.width = $el.current.clientWidth * SIGNATURE_CANVAS_DPI;
-      $el.current.height = $el.current.clientHeight * SIGNATURE_CANVAS_DPI;
-    }
+    ctx.clearRect(0, 0, $el.current.width, $el.current.height);
 
     const canvasWidth = $el.current.width;
     const canvasHeight = $el.current.height;
-
-    // Skip if canvas dimensions are invalid
     if (canvasWidth === 0 || canvasHeight === 0) {
       return;
     }
 
     ctx.clearRect(0, 0, canvasWidth, canvasHeight);
-    const fontFamily = 'Caveat';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     // ctx.fillStyle = selectedColor; // Todo: Color not implemented...
@@ -52,7 +46,7 @@ export const SignatureRender = ({ className, value }: SignatureRenderProps) => {
 
     // Start with a base font size
     let fontSize = 18;
-    ctx.font = `${fontSize}px ${fontFamily}`;
+    ctx.font = `${fontSize}px ${SIGNATURE_FONT_FAMILY}`;
 
     // Measure 10 characters and calculate scale factor
     const characterWidth = ctx.measureText('m'.repeat(10)).width;
@@ -62,7 +56,7 @@ export const SignatureRender = ({ className, value }: SignatureRenderProps) => {
     fontSize = fontSize * scaleFactor;
 
     // Adjust font size if it exceeds canvas width
-    ctx.font = `${fontSize}px ${fontFamily}`;
+    ctx.font = `${fontSize}px ${SIGNATURE_FONT_FAMILY}`;
 
     const textWidth = ctx.measureText(value).width;
 
@@ -71,7 +65,7 @@ export const SignatureRender = ({ className, value }: SignatureRenderProps) => {
     }
 
     // Set final font and render text
-    ctx.font = `${fontSize}px ${fontFamily}`;
+    ctx.font = `${fontSize}px ${SIGNATURE_FONT_FAMILY}`;
     ctx.fillText(value, canvasWidth / 2, canvasHeight / 2);
   };
 
@@ -80,58 +74,33 @@ export const SignatureRender = ({ className, value }: SignatureRenderProps) => {
       return;
     }
 
-    const ctx = $el.current.getContext('2d', { willReadFrequently: true });
+    const ctx = $el.current.getContext('2d');
 
     if (!ctx) {
       return;
     }
 
-    // Ensure canvas has valid dimensions
-    if ($el.current.width === 0 || $el.current.height === 0) {
-      $el.current.width = $el.current.clientWidth * SIGNATURE_CANVAS_DPI;
-      $el.current.height = $el.current.clientHeight * SIGNATURE_CANVAS_DPI;
-    }
+    ctx.clearRect(0, 0, $el.current.width, $el.current.height);
 
     const { width, height } = $el.current;
-
-    // Skip if canvas dimensions are still invalid
-    if (width === 0 || height === 0) {
-      return;
-    }
-
-    ctx.clearRect(0, 0, width, height);
 
     const img = new Image();
 
     img.onload = () => {
-      if (!$el.current || !ctx) {
-        return;
-      }
-
-      // Re-check dimensions in case canvas was resized
-      const currentWidth = $el.current.width;
-      const currentHeight = $el.current.height;
-
-      if (currentWidth === 0 || currentHeight === 0) {
-        return;
-      }
-
       // Calculate the scaled dimensions while maintaining aspect ratio
-      const scale = Math.min(currentWidth / img.width, currentHeight / img.height);
+      const scale = Math.min(width / img.width, height / img.height);
       const scaledWidth = img.width * scale;
       const scaledHeight = img.height * scale;
 
       // Calculate center position
-      const x = (currentWidth - scaledWidth) / 2;
-      const y = (currentHeight - scaledHeight) / 2;
+      const x = (width - scaledWidth) / 2;
+      const y = (height - scaledHeight) / 2;
 
-      ctx.drawImage(img, x, y, scaledWidth, scaledHeight);
+      ctx?.drawImage(img, x, y, scaledWidth, scaledHeight);
 
-      // Only get image data if dimensions are valid
-      if (currentWidth > 0 && currentHeight > 0) {
-        const defaultImageData = ctx.getImageData(0, 0, currentWidth, currentHeight);
-        $imageData.current = defaultImageData;
-      }
+      const defaultImageData = ctx?.getImageData(0, 0, width, height) || null;
+
+      $imageData.current = defaultImageData;
     };
 
     img.src = value;
@@ -139,42 +108,37 @@ export const SignatureRender = ({ className, value }: SignatureRenderProps) => {
 
   useEffect(() => {
     if ($el.current) {
-      const setCanvasSize = () => {
-        if ($el.current) {
-          const clientWidth = $el.current.clientWidth;
-          const clientHeight = $el.current.clientHeight;
-
-          if (clientWidth > 0 && clientHeight > 0) {
-            $el.current.width = clientWidth * SIGNATURE_CANVAS_DPI;
-            $el.current.height = clientHeight * SIGNATURE_CANVAS_DPI;
-          }
-        }
-      };
-
-      setCanvasSize();
-
-      // Use ResizeObserver to handle dynamic sizing
-      const resizeObserver = new ResizeObserver(() => {
-        setCanvasSize();
-      });
-
-      resizeObserver.observe($el.current);
-
-      return () => {
-        resizeObserver.disconnect();
-      };
+      $el.current.width = $el.current.clientWidth * SIGNATURE_CANVAS_DPI;
+      $el.current.height = $el.current.clientHeight * SIGNATURE_CANVAS_DPI;
     }
   }, []);
 
   useEffect(() => {
-    // Ensure canvas has valid dimensions before rendering
-    if ($el.current && $el.current.width > 0 && $el.current.height > 0) {
-      if (isBase64Image(value)) {
-        renderImageSignature();
-      } else {
-        renderTypedSignature();
-      }
+    if (!$el.current || $el.current.width === 0 || $el.current.height === 0) {
+      return;
     }
+    let isMounted = true;
+
+    if (isBase64Image(value)) {
+      renderImageSignature();
+      return;
+    }
+
+    const renderWhenFontIsReady = async () => {
+      try {
+        await document.fonts?.load(`18px ${SIGNATURE_FONT_FAMILY}`);
+      } finally {
+        if (isMounted) {
+          renderTypedSignature();
+        }
+      }
+    };
+
+    void renderWhenFontIsReady();
+
+    return () => {
+      isMounted = false;
+    };
   }, [value]);
 
   return (

@@ -8,10 +8,7 @@ export type TemplateForgotPasswordProps = {
   assetBaseUrl: string;
 };
 
-export const TemplateForgotPassword = ({
-  resetPasswordLink,
-  assetBaseUrl,
-}: TemplateForgotPasswordProps) => {
+export const TemplateForgotPassword = ({ resetPasswordLink, assetBaseUrl }: TemplateForgotPasswordProps) => {
   return (
     <>
       <TemplateDocumentImage className="mt-6" assetBaseUrl={assetBaseUrl} />
@@ -25,7 +22,7 @@ export const TemplateForgotPassword = ({
           <Trans>沒關係！請點擊下方按鈕重設您的密碼。</Trans>
         </Text>
 
-        <Section className="mb-6 mt-8 text-center">
+        <Section className="mt-8 mb-6 text-center">
           <Button
             className="inline-flex items-center justify-center rounded-lg bg-[#F53333] px-6 py-3 text-center text-sm font-medium text-black no-underline"
             href={resetPasswordLink}

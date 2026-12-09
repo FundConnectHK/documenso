@@ -1,8 +1,8 @@
-import { z } from 'zod';
-import { zfd } from 'zod-form-data';
-
+import { ZEnvelopeContentSchema } from '@documenso/lib/types/envelope-content';
 import { ZEnvelopeFieldSchema } from '@documenso/lib/types/field';
 import EnvelopeItemSchema from '@documenso/prisma/generated/zod/modelSchema/EnvelopeItemSchema';
+import { z } from 'zod';
+import { zfd } from 'zod-form-data';
 
 import { zfdFile, zodFormData } from '../../utils/zod-form-data';
 import { ZDocumentTitleSchema } from '../document-router/schema';
@@ -35,6 +35,7 @@ export const ZReplaceEnvelopeItemPdfResponseSchema = z.object({
    * Done this way to reduce number of queries.
    */
   fields: ZEnvelopeFieldSchema.array().optional(),
+  contents: ZEnvelopeContentSchema.array().optional(),
 });
 
 export type TReplaceEnvelopeItemPdfPayload = z.infer<typeof ZReplaceEnvelopeItemPdfPayloadSchema>;

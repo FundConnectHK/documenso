@@ -1,12 +1,9 @@
+
 import { DocumentSigningOrder, DocumentVisibility, TemplateType } from '@prisma/client';
 import { z } from 'zod';
 import { zfd } from 'zod-form-data';
-
 import { ZDocumentSchema } from '@documenso/lib/types/document';
-import {
-  ZDocumentAccessAuthTypesSchema,
-  ZDocumentActionAuthTypesSchema,
-} from '@documenso/lib/types/document-auth';
+import { ZDocumentAccessAuthTypesSchema, ZDocumentActionAuthTypesSchema } from '@documenso/lib/types/document-auth';
 import { ZDocumentEmailSettingsSchema } from '@documenso/lib/types/document-email';
 import {
   ZDocumentMetaDateFormatSchema,
@@ -23,11 +20,7 @@ import {
 import { ZEnvelopeAttachmentTypeSchema } from '@documenso/lib/types/envelope-attachment';
 import { ZFieldMetaPrefillFieldsSchema } from '@documenso/lib/types/field-meta';
 import { ZFindResultResponse, ZFindSearchParamsSchema } from '@documenso/lib/types/search-params';
-import {
-  ZTemplateLiteSchema,
-  ZTemplateManySchema,
-  ZTemplateSchema,
-} from '@documenso/lib/types/template';
+import { ZTemplateLiteSchema, ZTemplateManySchema, ZTemplateSchema } from '@documenso/lib/types/template';
 import { LegacyTemplateDirectLinkSchema } from '@documenso/prisma/types/template-legacy-schema';
 
 import { zodFormData } from '../../utils/zod-form-data';
@@ -36,21 +29,14 @@ import { ZSignFieldWithTokenMutationSchema } from '../field-router/schema';
 export const MAX_TEMPLATE_PUBLIC_TITLE_LENGTH = 50;
 export const MAX_TEMPLATE_PUBLIC_DESCRIPTION_LENGTH = 256;
 
-export const ZTemplateTitleSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(255)
-  .describe('The title of the document.');
+export const ZTemplateTitleSchema = z.string().trim().min(1).max(255).describe('The title of the document.');
 
 export const ZTemplatePublicTitleSchema = z
   .string()
   .trim()
   .min(1)
   .max(MAX_TEMPLATE_PUBLIC_TITLE_LENGTH)
-  .describe(
-    'The title of the template that will be displayed to the public. Only applicable for public templates.',
-  );
+  .describe('The title of the template that will be displayed to the public. Only applicable for public templates.');
 
 export const ZTemplatePublicDescriptionSchema = z
   .string()
@@ -108,6 +94,12 @@ export const ZCreateDocumentFromTemplateRequestSchema = z.object({
   distributeDocument: z
     .boolean()
     .describe('Whether to create the document as pending and distribute it to recipients.')
+    .optional(),
+  includeContents: z
+    .boolean()
+    .describe(
+      'Whether to copy the contents (text, shapes, images, etc.) from the template to the created document. Defaults to true.',
+    )
     .optional(),
   customDocumentDataId: z
     .string()

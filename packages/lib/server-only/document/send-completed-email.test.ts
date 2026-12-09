@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { JobRunIO } from '../../jobs/client/_internal/job';
 import type { Json } from '../../jobs/client/_internal/json';
-import { sendCompletedEmail } from './send-completed-email';
+import { run as sendCompletedEmail } from '../../jobs/definitions/emails/send-document-completed-emails.handler';
 
 const mocks = vi.hoisted(() => ({
   findEnvelope: vi.fn(),
@@ -31,7 +31,7 @@ vi.mock('../../universal/upload/get-file.server', () => ({ getFileServerSide: mo
 vi.mock('../../utils/render-email-with-i18n', () => ({ renderEmailWithI18N: vi.fn() }));
 vi.mock('../../utils/teams', () => ({ formatDocumentsPath: () => '/documents' }));
 vi.mock('../email/get-email-context', () => ({
-  getEmailContext: async () => ({ senderEmail: 'sender@example.test' }),
+  getEmailContext: async () => ({ senderEmail: 'sender@example.test', emailTransport: { sendMail: mocks.sendMail } }),
 }));
 
 const email = {
@@ -83,7 +83,9 @@ describe('sendCompletedEmail durable recipient deliveries', () => {
       );
 
       const checkpoints = new Map<string, Json | void>();
-      const io: Pick<JobRunIO, 'runTask'> = {
+      const io: JobRunIO = {
+        wait: vi.fn(), triggerJob: vi.fn(),
+        logger: { debug: vi.fn(), error: vi.fn(), info: vi.fn(), log: vi.fn(), warn: vi.fn() },
         runTask: async <T extends Json | void>(key: string, action: () => Promise<T>) => {
           if (checkpoints.has(key)) {
             return checkpoints.get(key) as T;
@@ -93,7 +95,7 @@ describe('sendCompletedEmail durable recipient deliveries', () => {
           return result;
         },
       };
-      const send = () => sendCompletedEmail({ id: { type: 'envelopeId', id: 'envelope_fixture' }, io });
+      const send = () => sendCompletedEmail({ payload: { envelopeId: 'envelope_fixture' }, io });
 
       await expect(send()).rejects.toBe(failure);
       expect(checkpoints.has('audit-completed-email-owner-10')).toBe(true);

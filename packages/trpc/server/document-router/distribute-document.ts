@@ -1,15 +1,15 @@
 import { ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '@documenso/lib/constants/onboarding';
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
-import { updateDocumentMeta } from '@documenso/lib/server-only/document-meta/upsert-document-meta';
 import { getDocumentWithDetailsById } from '@documenso/lib/server-only/document/get-document-with-details-by-id';
 import { sendDocument } from '@documenso/lib/server-only/document/send-document';
+import { updateDocumentMeta } from '@documenso/lib/server-only/document-meta/upsert-document-meta';
 import { mapEnvelopeToDocumentLite } from '@documenso/lib/utils/document';
 
 import { authenticatedProcedure } from '../trpc';
 import {
+  distributeDocumentMeta,
   ZDistributeDocumentRequestSchema,
   ZDistributeDocumentResponseSchema,
-  distributeDocumentMeta,
 } from './distribute-document.types';
 
 export const distributeDocumentRoute = authenticatedProcedure

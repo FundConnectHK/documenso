@@ -1,48 +1,34 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useEffect, useRef } from 'react';
 
-import { DragDropContext, Draggable, Droppable } from '@hello-pangea/dnd';
-import type { DropResult } from '@hello-pangea/dnd';
-import { msg } from '@lingui/core/macro';
+import { DragDropContext, Draggable, Droppable, type DropResult } from '@hello-pangea/dnd';
+import { msg, plural } from '@lingui/core/macro';
 import { Trans, useLingui } from '@lingui/react/macro';
 import { DocumentStatus, SigningViewMode } from '@prisma/client';
-import { FileWarningIcon, GripVerticalIcon, Loader2 } from 'lucide-react';
-import { X } from 'lucide-react';
-import { ErrorCode as DropzoneErrorCode, type FileRejection } from 'react-dropzone';
+import { FileWarningIcon, GripVerticalIcon, Loader2, X, Loader2Icon, PencilIcon, XIcon } from 'lucide-react';
+import { ErrorCode as DropzoneErrorCode, type FileRejection, useDropzone } from 'react-dropzone';
 import { Link } from 'react-router';
 
 import { useLimits } from '@documenso/ee/server-only/limits/provider/client';
+import { useAnalytics } from '@documenso/lib/client-only/hooks/use-analytics';
 import { useDebounceFunction } from '@documenso/lib/client-only/hooks/use-debounce-function';
 import { useCurrentEnvelopeEditor } from '@documenso/lib/client-only/providers/envelope-editor-provider';
 import { useCurrentOrganisation } from '@documenso/lib/client-only/providers/organisation';
 import { APP_DOCUMENT_UPLOAD_SIZE_LIMIT } from '@documenso/lib/constants/app';
 import { nanoid } from '@documenso/lib/universal/id';
-import {
-  canEnvelopeItemsBeModified,
-  getEnvelopeItemPermissions,
-} from '@documenso/lib/utils/envelope';
+import { canEnvelopeItemsBeModified, getEnvelopeItemPermissions } from '@documenso/lib/utils/envelope';
 import { trpc } from '@documenso/trpc/react';
-import type { TCreateEnvelopeItemsPayload } from '@documenso/trpc/server/envelope-router/create-envelope-items.types';
+import { type TCreateEnvelopeItemsPayload } from '@documenso/trpc/server/envelope-router/create-envelope-items.types';
 import { Button } from '@documenso/ui/primitives/button';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@documenso/ui/primitives/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@documenso/ui/primitives/card';
 import { DocumentDropzone } from '@documenso/ui/primitives/document-dropzone';
 import { Label } from '@documenso/ui/primitives/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@documenso/ui/primitives/select';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@documenso/ui/primitives/select';
 import { useToast } from '@documenso/ui/primitives/use-toast';
 
 import { EnvelopeItemDeleteDialog } from '~/components/dialogs/envelope-item-delete-dialog';
+import { useCspNonce } from '~/utils/nonce';
 
+import { EnvelopeEditorInvalidDirectTemplateAlert } from './envelope-editor-invalid-direct-template-alert';
 import { EnvelopeEditorRecipientForm } from './envelope-editor-recipient-form';
 import { EnvelopeItemTitleInput } from './envelope-editor-title-input';
 
@@ -58,11 +44,28 @@ type LocalFile = {
 
 export const EnvelopeEditorUploadPage = () => {
   const organisation = useCurrentOrganisation();
+  const cspNonce = useCspNonce();
 
   const { t } = useLingui();
-  const { envelope, setLocalEnvelope, relativePath, editorFields } = useCurrentEnvelopeEditor();
+
   const { maximumEnvelopeItemCount, remaining } = useLimits();
   const { toast } = useToast();
+  const analytics = useAnalytics();
+
+  const {
+    envelope,
+    setLocalEnvelope,
+    editorFields,
+    editorContents,
+    relativePath,
+    editorConfig,
+    isEmbedded,
+    navigateToStep,
+    registerExternalFlush,
+    registerPendingMutation,
+  } = useCurrentEnvelopeEditor();
+
+  const { envelopeItems: uploadConfig } = editorConfig;
 
   const [localFiles, setLocalFiles] = useState<LocalFile[]>(
     envelope.envelopeItems
@@ -82,9 +85,7 @@ export const EnvelopeEditorUploadPage = () => {
     trpc.envelope.item.createMany.useMutation({
       onSuccess: ({ data }) => {
         const createdEnvelopes = data
-          .filter(
-            (item) => !envelope.envelopeItems.find((envelopeItem) => envelopeItem.id === item.id),
-          )
+          .filter((item) => !envelope.envelopeItems.find((envelopeItem) => envelopeItem.id === item.id))
           .map((item) => ({
             ...item,
             richTextContent: null as string | null,
@@ -156,6 +157,12 @@ export const EnvelopeEditorUploadPage = () => {
     const { data } = await createEnvelopeItems(formData).catch((error) => {
       console.error(error);
 
+      analytics.captureException(error, {
+        source: isEmbedded ? 'embed' : 'editor',
+        location: 'create_envelope_items',
+        envelopeId: envelope.id,
+      });
+
       // Set error state on files in batch upload.
       setLocalFiles((prev) =>
         prev.map((uploadingFile) =>
@@ -170,8 +177,7 @@ export const EnvelopeEditorUploadPage = () => {
 
     setLocalFiles((prev) => {
       const filteredFiles = prev.filter(
-        (uploadingFile) =>
-          uploadingFile.id !== newUploadingFiles.find((file) => file.id === uploadingFile.id)?.id,
+        (uploadingFile) => uploadingFile.id !== newUploadingFiles.find((file) => file.id === uploadingFile.id)?.id,
       );
 
       return filteredFiles.concat(
@@ -194,17 +200,18 @@ export const EnvelopeEditorUploadPage = () => {
   const onFileDelete = (envelopeItemId: string) => {
     setLocalFiles((prev) => prev.filter((uploadingFile) => uploadingFile.id !== envelopeItemId));
 
-    const fieldsWithoutDeletedItem = envelope.fields.filter(
-      (field) => field.envelopeItemId !== envelopeItemId,
-    );
+    const fieldsWithoutDeletedItem = envelope.fields.filter((field) => field.envelopeItemId !== envelopeItemId);
+    const contentsWithoutDeletedItem = envelope.contents.filter((content) => content.envelopeItemId !== envelopeItemId);
 
     setLocalEnvelope({
       envelopeItems: envelope.envelopeItems.filter((item) => item.id !== envelopeItemId),
-      fields: envelope.fields.filter((field) => field.envelopeItemId !== envelopeItemId),
+      fields: fieldsWithoutDeletedItem,
+      contents: contentsWithoutDeletedItem,
     });
 
-    // Reset editor fields.
+    // Reset editor fields and contents.
     editorFields.resetForm(fieldsWithoutDeletedItem);
+    editorContents.resetForm(contentsWithoutDeletedItem);
   };
 
   /**
@@ -250,9 +257,7 @@ export const EnvelopeEditorUploadPage = () => {
 
   const onSigningViewModeChange = (envelopeItemId: string, signingViewMode: SigningViewMode) => {
     const newLocalFilesValue = localFiles.map((uploadingFile) =>
-      uploadingFile.envelopeItemId === envelopeItemId
-        ? { ...uploadingFile, signingViewMode }
-        : uploadingFile,
+      uploadingFile.envelopeItemId === envelopeItemId ? { ...uploadingFile, signingViewMode } : uploadingFile,
     );
 
     setLocalFiles(newLocalFilesValue);
@@ -315,6 +320,9 @@ export const EnvelopeEditorUploadPage = () => {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-8">
+
+      <EnvelopeEditorInvalidDirectTemplateAlert className="max-w-none" />
+
       <Card backdropBlur={false} className="border">
         <CardHeader className="pb-3">
           <CardTitle>
@@ -339,7 +347,7 @@ export const EnvelopeEditorUploadPage = () => {
 
           {/* Uploaded Files List */}
           <div className="mt-4">
-            <DragDropContext onDragEnd={onDragEnd}>
+            <DragDropContext nonce={cspNonce} onDragEnd={onDragEnd}>
               <Droppable droppableId="files">
                 {(provided) => (
                   <div {...provided.droppableProps} ref={provided.innerRef} className="space-y-2">
@@ -355,9 +363,7 @@ export const EnvelopeEditorUploadPage = () => {
                             ref={provided.innerRef}
                             {...provided.draggableProps}
                             style={provided.draggableProps.style}
-                            className={`space-y-0 transition-shadow ${
-                              snapshot.isDragging ? 'shadow-md' : ''
-                            }`}
+                            className={`space-y-0 transition-shadow ${snapshot.isDragging ? 'shadow-md' : ''}`}
                           >
                             <div
                               className={`flex items-center justify-between rounded-lg bg-accent/50 p-3 ${
@@ -365,10 +371,7 @@ export const EnvelopeEditorUploadPage = () => {
                               }`}
                             >
                               <div className="flex items-center space-x-3">
-                                <div
-                                  {...provided.dragHandleProps}
-                                  className="cursor-grab active:cursor-grabbing"
-                                >
+                                <div {...provided.dragHandleProps} className="cursor-grab active:cursor-grabbing">
                                   <GripVerticalIcon className="h-5 w-5 flex-shrink-0 opacity-40" />
                                 </div>
 
@@ -427,9 +430,7 @@ export const EnvelopeEditorUploadPage = () => {
 
                             {!localFile.isUploading && localFile.envelopeItemId && (
                               <p className="-mt-1 px-4 py-2 text-xs text-muted-foreground">
-                                <Trans>
-                                  Edit rich text and insert field placeholders in Step 3.
-                                </Trans>
+                                <Trans>Edit rich text and insert field placeholders in Step 3.</Trans>
                               </p>
                             )}
                           </div>
@@ -453,8 +454,7 @@ export const EnvelopeEditorUploadPage = () => {
             </CardTitle>
             <CardDescription>
               <Trans>
-                Choose what signers see when opening the signing link. This can be changed after
-                sending the document.
+                Choose what signers see when opening the signing link. This can be changed after sending the document.
               </Trans>
             </CardDescription>
           </CardHeader>

@@ -1,3 +1,5 @@
+import { CONTENT_TEXT_META_DEFAULT_VALUES } from '@documenso/lib/types/envelope-content-meta';
+import { setEnvelopeContentsRoute } from '@documenso/trpc/server/envelope-router/set-envelope-contents';
 import { expect, test } from '@playwright/test';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 
@@ -32,6 +34,7 @@ test('only the sender or a recipient of this document can get a signing card', a
         type: 'DOCUMENT',
         title: 'Signing card fixture',
         internalVersion: 2,
+        signatureLevel: 'SES',
         status: 'PENDING',
         source: 'DOCUMENT',
         user: { connect: { id: sender.id } },
@@ -113,9 +116,9 @@ test('only the sender or a recipient of this document can get a signing card', a
     }),
   ).rejects.toThrow(/share_card_participant|Sharing is unavailable/);
   expect(await prisma.documentShareLink.count({ where: { envelopeId: envelope.id } })).toBe(2);
-  expect(
-    await prisma.recipient.findUniqueOrThrow({ where: { id: envelope.recipients[0].id } }),
-  ).toEqual(envelope.recipients[0]);
+  expect(await prisma.recipient.findUniqueOrThrow({ where: { id: envelope.recipients[0].id } })).toEqual(
+    envelope.recipients[0],
+  );
 
   const item = await prisma.envelopeItem.create({
     data: {
@@ -126,6 +129,31 @@ test('only the sender or a recipient of this document can get a signing card', a
       documentData: { create: { type: 'BYTES_64', data: '', initialData: '' } },
     },
   });
+  const ownerSession = await prisma.session.create({
+    data: { userId: sender.id, sessionToken: crypto.randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
+  });
+  const content = { envelopeItemId: item.id, dataContentId: null, contentMeta: CONTENT_TEXT_META_DEFAULT_VALUES };
+  const request = new Request('http://localhost/api/trpc/envelope.content.set', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ json: { envelopeId: envelope.id, contents: [content] } }),
+  });
+  const contentResponse = await fetchRequestHandler({
+    req: request,
+    endpoint: '/api/trpc',
+    router: router({ envelope: router({ content: router({ set: setEnvelopeContentsRoute }) }) }),
+    createContext: () => ({
+      user: sender,
+      session: ownerSession,
+      teamId: team.id,
+      req: request,
+      res: new Response(),
+      logger,
+      metadata: { source: 'app', auth: null, requestMetadata: {} },
+    }),
+  });
+  expect(contentResponse.status).toBe(409);
+  expect(await prisma.envelopeContent.count({ where: { envelopeId: envelope.id } })).toBe(0);
   const field = await prisma.field.create({
     data: {
       envelopeId: envelope.id,

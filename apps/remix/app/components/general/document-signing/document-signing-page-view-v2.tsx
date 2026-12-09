@@ -24,6 +24,7 @@ import { SignFieldTextDialog } from '~/components/dialogs/sign-field-text-dialog
 import { useEmbedSigningContext } from '~/components/embed/embed-signing-context';
 import { EnvelopeSignerPageRenderer } from '~/components/general/envelope-signing/envelope-signer-page-renderer';
 import { EnvelopePdfViewer } from '~/components/general/pdf-viewer/envelope-pdf-viewer';
+import { PublicLegalLinks } from '~/components/general/public-legal-links';
 
 import { DocumentSigningAttachmentsPopover } from '../document-signing/document-signing-attachments-popover';
 import { EnvelopeItemSelector } from '../envelope-editor/envelope-file-selector';
@@ -50,6 +51,7 @@ export const DocumentSigningPageViewV2 = () => {
   const {
     isEmbed = false,
     allowDocumentRejection = true,
+    allowDownloadPDF = true,
     onDocumentRejected,
   } = useEmbedSigningContext() || {};
 
@@ -174,6 +176,8 @@ export const DocumentSigningPageViewV2 = () => {
                   }
                 />
               )}
+
+              {!isEmbed && <PublicLegalLinks className="mt-4 justify-start px-4 pt-4" />}
             </div>
           )}
 
@@ -238,6 +242,9 @@ export const DocumentSigningPageViewV2 = () => {
                   customPageRenderer={EnvelopeSignerPageRenderer}
                   scrollParentRef={documentScrollContainerRef}
                   errorMessage={PDF_VIEWER_ERROR_MESSAGES.signing}
+                  toolbar={['zoom']}
+                  // Todo: Content - Decide how to manage zooming on mobile.
+                  toolbarClassName="hidden lg:flex"
                 />
               ) : envelopeItems.length > 0 ? (
                 <div className="flex h-[80vh] max-h-[60rem] w-full flex-col items-center justify-center">

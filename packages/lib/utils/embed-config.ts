@@ -1,9 +1,50 @@
+import { AppError, AppErrorCode } from '../errors/app-error';
 import type { EnvelopeEditorConfig } from '../types/envelope-editor';
 import { DEFAULT_EMBEDDED_EDITOR_CONFIG } from '../types/envelope-editor';
 
 export const PRESIGNED_ENVELOPE_ITEM_ID_PREFIX = 'PRESIGNED_';
 
+export const PRESIGNED_ENVELOPE_CONTENT_ID_PREFIX = 'PRESIGNED_';
+
+export const PRESIGNED_DATA_CONTENT_ID_PREFIX = 'PRESIGNED_';
+
 export type DeepPartial<T> = T extends object ? { [K in keyof T]?: DeepPartial<T[K]> } : T;
+
+export type TPendingEmbedImageToUpload = {
+  id: string;
+  file: File;
+  index: number;
+};
+
+/**
+ * Contents sharing an image (e.g. a duplicated image content) share its
+ * temporary ID, so each image is only uploaded once.
+ */
+export const getPendingEmbedImagesToUpload = (
+  contents: { dataContentId: string | null; data?: File }[],
+): TPendingEmbedImageToUpload[] => {
+  const imagesToUpload: TPendingEmbedImageToUpload[] = [];
+
+  for (const { dataContentId, data } of contents) {
+    if (!dataContentId?.startsWith(PRESIGNED_DATA_CONTENT_ID_PREFIX)) {
+      continue;
+    }
+
+    if (imagesToUpload.some((image) => image.id === dataContentId)) {
+      continue;
+    }
+
+    if (!data) {
+      throw new AppError(AppErrorCode.INVALID_REQUEST, {
+        message: `Content image ${dataContentId} has no data`,
+      });
+    }
+
+    imagesToUpload.push({ id: dataContentId, file: data, index: imagesToUpload.length });
+  }
+
+  return imagesToUpload;
+};
 
 /**
  * Takes parsed `features` from the embedding hash and an `embedded` config,
@@ -21,9 +62,7 @@ export function buildEmbeddedEditorOptions(
   };
 }
 
-export const buildEmbeddedFeatures = (
-  features: DeepPartial<EnvelopeEditorConfig>,
-): EnvelopeEditorConfig => {
+export const buildEmbeddedFeatures = (features: DeepPartial<EnvelopeEditorConfig>): EnvelopeEditorConfig => {
   return {
     general: {
       allowConfigureEnvelopeTitle:
@@ -33,14 +72,10 @@ export const buildEmbeddedFeatures = (
         features.general?.allowUploadAndRecipientStep ??
         DEFAULT_EMBEDDED_EDITOR_CONFIG.general.allowUploadAndRecipientStep,
       allowAddFieldsStep:
-        features.general?.allowAddFieldsStep ??
-        DEFAULT_EMBEDDED_EDITOR_CONFIG.general.allowAddFieldsStep,
-      allowPreviewStep:
-        features.general?.allowPreviewStep ??
-        DEFAULT_EMBEDDED_EDITOR_CONFIG.general.allowPreviewStep,
+        features.general?.allowAddFieldsStep ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.general.allowAddFieldsStep,
+      allowPreviewStep: features.general?.allowPreviewStep ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.general.allowPreviewStep,
       minimizeLeftSidebar:
-        features.general?.minimizeLeftSidebar ??
-        DEFAULT_EMBEDDED_EDITOR_CONFIG.general.minimizeLeftSidebar,
+        features.general?.minimizeLeftSidebar ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.general.minimizeLeftSidebar,
     },
 
     settings:
@@ -67,6 +102,9 @@ export const buildEmbeddedFeatures = (
             allowConfigureExpirationPeriod:
               features.settings?.allowConfigureExpirationPeriod ??
               DEFAULT_EMBEDDED_EDITOR_CONFIG.settings.allowConfigureExpirationPeriod,
+            allowConfigureReminders:
+              features.settings?.allowConfigureReminders ??
+              DEFAULT_EMBEDDED_EDITOR_CONFIG.settings.allowConfigureReminders,
             allowConfigureEmailSender:
               features.settings?.allowConfigureEmailSender ??
               DEFAULT_EMBEDDED_EDITOR_CONFIG.settings.allowConfigureEmailSender,
@@ -77,25 +115,16 @@ export const buildEmbeddedFeatures = (
         : null,
 
     actions: {
-      allowAttachments:
-        features.actions?.allowAttachments ??
-        DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowAttachments,
+      allowContents: features.actions?.allowContents ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowContents,
+      allowAttachments: features.actions?.allowAttachments ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowAttachments,
       allowDistributing:
-        features.actions?.allowDistributing ??
-        DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowDistributing,
-      allowDirectLink:
-        features.actions?.allowDirectLink ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowDirectLink,
-      allowDuplication:
-        features.actions?.allowDuplication ??
-        DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowDuplication,
+        features.actions?.allowDistributing ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowDistributing,
+      allowDirectLink: features.actions?.allowDirectLink ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowDirectLink,
+      allowDuplication: features.actions?.allowDuplication ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowDuplication,
       allowSaveAsTemplate:
-        features.actions?.allowSaveAsTemplate ??
-        DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowSaveAsTemplate,
-      allowDownloadPDF:
-        features.actions?.allowDownloadPDF ??
-        DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowDownloadPDF,
-      allowDeletion:
-        features.actions?.allowDeletion ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowDeletion,
+        features.actions?.allowSaveAsTemplate ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowSaveAsTemplate,
+      allowDownloadPDF: features.actions?.allowDownloadPDF ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowDownloadPDF,
+      allowDeletion: features.actions?.allowDeletion ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.actions.allowDeletion,
     },
 
     envelopeItems:
@@ -108,14 +137,11 @@ export const buildEmbeddedFeatures = (
               features.envelopeItems?.allowConfigureOrder ??
               DEFAULT_EMBEDDED_EDITOR_CONFIG.envelopeItems.allowConfigureOrder,
             allowUpload:
-              features.envelopeItems?.allowUpload ??
-              DEFAULT_EMBEDDED_EDITOR_CONFIG.envelopeItems.allowUpload,
+              features.envelopeItems?.allowUpload ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.envelopeItems.allowUpload,
             allowDelete:
-              features.envelopeItems?.allowDelete ??
-              DEFAULT_EMBEDDED_EDITOR_CONFIG.envelopeItems.allowDelete,
+              features.envelopeItems?.allowDelete ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.envelopeItems.allowDelete,
             allowReplace:
-              features.envelopeItems?.allowReplace ??
-              DEFAULT_EMBEDDED_EDITOR_CONFIG.envelopeItems.allowReplace,
+              features.envelopeItems?.allowReplace ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.envelopeItems.allowReplace,
           }
         : null,
 
@@ -123,8 +149,7 @@ export const buildEmbeddedFeatures = (
       features.recipients !== null
         ? {
             allowAIDetection:
-              features.recipients?.allowAIDetection ??
-              DEFAULT_EMBEDDED_EDITOR_CONFIG.recipients.allowAIDetection,
+              features.recipients?.allowAIDetection ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.recipients.allowAIDetection,
             allowConfigureSigningOrder:
               features.recipients?.allowConfigureSigningOrder ??
               DEFAULT_EMBEDDED_EDITOR_CONFIG.recipients.allowConfigureSigningOrder,
@@ -132,23 +157,18 @@ export const buildEmbeddedFeatures = (
               features.recipients?.allowConfigureDictateNextSigner ??
               DEFAULT_EMBEDDED_EDITOR_CONFIG.recipients.allowConfigureDictateNextSigner,
             allowApproverRole:
-              features.recipients?.allowApproverRole ??
-              DEFAULT_EMBEDDED_EDITOR_CONFIG.recipients.allowApproverRole,
+              features.recipients?.allowApproverRole ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.recipients.allowApproverRole,
             allowViewerRole:
-              features.recipients?.allowViewerRole ??
-              DEFAULT_EMBEDDED_EDITOR_CONFIG.recipients.allowViewerRole,
+              features.recipients?.allowViewerRole ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.recipients.allowViewerRole,
             allowCCerRole:
-              features.recipients?.allowCCerRole ??
-              DEFAULT_EMBEDDED_EDITOR_CONFIG.recipients.allowCCerRole,
+              features.recipients?.allowCCerRole ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.recipients.allowCCerRole,
             allowAssistantRole:
-              features.recipients?.allowAssistantRole ??
-              DEFAULT_EMBEDDED_EDITOR_CONFIG.recipients.allowAssistantRole,
+              features.recipients?.allowAssistantRole ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.recipients.allowAssistantRole,
           }
         : null,
 
     fields: {
-      allowAIDetection:
-        features.fields?.allowAIDetection ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.fields.allowAIDetection,
+      allowAIDetection: features.fields?.allowAIDetection ?? DEFAULT_EMBEDDED_EDITOR_CONFIG.fields.allowAIDetection,
     },
   };
 };

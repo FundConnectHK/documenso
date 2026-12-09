@@ -15,6 +15,33 @@ export const FIELD_MIN_LETTER_SPACING = 0;
 export const FIELD_MAX_LETTER_SPACING = 100;
 
 export const DEFAULT_FIELD_FONT_SIZE = 12;
+export const DEFAULT_HANDWRITING_INITIALS_FONT_SIZE = 18;
+
+export const DEFAULT_SIGNATURE_OVERFLOW_MODE = 'auto';
+export const DEFAULT_DATE_OVERFLOW_MODE = 'auto';
+export const DEFAULT_EMAIL_OVERFLOW_MODE = 'auto';
+
+/**
+ * The overflow mode for a field.
+ *
+ * - 'auto': Will overflow horizontally if no room to wrap vertically.
+ * - 'horizontal': Overflow horizontally, will not wrap at all.
+ * - 'vertical': Overflow vertically, will wrap at the field width.
+ * - 'crop': Crop the text to the field bounds, will not overflow at all.
+ *
+ * @default 'crop'
+ */
+export const ZFieldOverflowMode = z.enum(['auto', 'horizontal', 'vertical', 'crop']);
+export type TFieldOverflowMode = z.infer<typeof ZFieldOverflowMode>;
+
+/**
+ * Resolves the overflow mode for a field.
+ *
+ * Returns 'crop' when undefined (the default for most fields).
+ */
+export const resolveFieldOverflowMode = (fieldMeta?: { overflow?: TFieldOverflowMode } | null): TFieldOverflowMode => {
+  return fieldMeta?.overflow ?? 'crop';
+};
 
 /**
  * Grouped field types that use the same generic text rendering function.
@@ -27,19 +54,37 @@ export type GenericTextFieldTypeMetas =
   | TTextFieldMeta
   | TNumberFieldMeta;
 
+export const resolveFieldFontSize = (fieldMeta?: GenericTextFieldTypeMetas | null): number => {
+  if (fieldMeta?.fontSize !== undefined) {
+    return fieldMeta.fontSize;
+  }
+
+  if (fieldMeta?.type === 'initials' && fieldMeta.fontFamily === 'handwriting') {
+    return DEFAULT_HANDWRITING_INITIALS_FONT_SIZE;
+  }
+
+  return DEFAULT_FIELD_FONT_SIZE;
+};
+
 const ZFieldMetaLineHeight = z.coerce
   .number()
   .min(FIELD_MIN_LINE_HEIGHT)
   .max(FIELD_MAX_LINE_HEIGHT)
   .describe('The line height of the text');
-const ZFieldMetaLetterSpacing = z.coerce
+
+export const ZFieldMetaLetterSpacing = z.coerce
   .number()
   .min(FIELD_MIN_LETTER_SPACING)
   .max(FIELD_MAX_LETTER_SPACING)
   .describe('The spacing between each character');
-const ZFieldMetaVerticalAlign = z
-  .enum(['top', 'middle', 'bottom'])
-  .describe('The vertical alignment of the text');
+
+const ZFieldMetaVerticalAlign = z.enum(['top', 'middle', 'bottom']).describe('The vertical alignment of the text');
+
+const ZFieldMetaFontFamily = z
+  .enum(['sans-serif', 'handwriting'])
+  .describe(
+    'The font family of the text, handwriting uses a cursive font. Only applied on envelopes, legacy documents ignore this value.',
+  );
 
 export const ZBaseFieldMeta = z.object({
   label: z.string().optional(),
@@ -47,6 +92,7 @@ export const ZBaseFieldMeta = z.object({
   required: z.boolean().optional(),
   readOnly: z.boolean().optional(),
   fontSize: z.number().min(8).max(96).default(DEFAULT_FIELD_FONT_SIZE).optional(),
+  overflow: ZFieldOverflowMode.optional(),
 });
 
 export type TBaseFieldMeta = z.infer<typeof ZBaseFieldMeta>;
@@ -58,6 +104,7 @@ export type TFieldTextAlignSchema = z.infer<typeof ZFieldTextAlignSchema>;
 export const ZInitialsFieldMeta = ZBaseFieldMeta.extend({
   type: z.literal('initials'),
   textAlign: ZFieldTextAlignSchema.optional(),
+  fontFamily: ZFieldMetaFontFamily.optional(),
 });
 
 export type TInitialsFieldMeta = z.infer<typeof ZInitialsFieldMeta>;
@@ -72,6 +119,7 @@ export type TNameFieldMeta = z.infer<typeof ZNameFieldMeta>;
 export const ZEmailFieldMeta = ZBaseFieldMeta.extend({
   type: z.literal('email'),
   textAlign: ZFieldTextAlignSchema.optional(),
+  overflow: ZFieldOverflowMode.optional().default(DEFAULT_EMAIL_OVERFLOW_MODE),
 });
 
 export type TEmailFieldMeta = z.infer<typeof ZEmailFieldMeta>;
@@ -79,6 +127,7 @@ export type TEmailFieldMeta = z.infer<typeof ZEmailFieldMeta>;
 export const ZDateFieldMeta = ZBaseFieldMeta.extend({
   type: z.literal('date'),
   textAlign: ZFieldTextAlignSchema.optional(),
+  overflow: ZFieldOverflowMode.optional().default(DEFAULT_DATE_OVERFLOW_MODE),
 });
 
 export type TDateFieldMeta = z.infer<typeof ZDateFieldMeta>;
@@ -86,10 +135,7 @@ export type TDateFieldMeta = z.infer<typeof ZDateFieldMeta>;
 export const ZTextFieldMeta = ZBaseFieldMeta.extend({
   type: z.literal('text'),
   text: z.string().optional(),
-  characterLimit: z.coerce
-    .number({ invalid_type_error: 'Value must be a number' })
-    .min(0)
-    .optional(),
+  characterLimit: z.coerce.number({ invalid_type_error: 'Value must be a number' }).min(0).optional(),
   textAlign: ZFieldTextAlignSchema.optional(),
   lineHeight: ZFieldMetaLineHeight.nullish(),
   letterSpacing: ZFieldMetaLetterSpacing.nullish(),
@@ -160,6 +206,7 @@ export const ZSignatureFieldMeta = ZBaseFieldMeta.extend({
   richTextSigningArea: z.boolean().optional().default(false),
   /** Label shown above the signature box in rich text signing mode (e.g., "簽名", "蓋章"). */
   richTextSigningAreaLabel: z.string().optional(),
+  overflow: ZFieldOverflowMode.optional().default(DEFAULT_SIGNATURE_OVERFLOW_MODE),
 });
 
 export type TSignatureFieldMeta = z.infer<typeof ZSignatureFieldMeta>;
@@ -289,6 +336,7 @@ export const FIELD_DATE_META_DEFAULT_VALUES: TDateFieldMeta = {
   type: 'date',
   fontSize: DEFAULT_FIELD_FONT_SIZE,
   textAlign: 'left',
+  overflow: DEFAULT_DATE_OVERFLOW_MODE,
 };
 
 export const FIELD_TEXT_META_DEFAULT_VALUES: TTextFieldMeta = {
@@ -328,6 +376,7 @@ export const FIELD_EMAIL_META_DEFAULT_VALUES: TEmailFieldMeta = {
   type: 'email',
   fontSize: DEFAULT_FIELD_FONT_SIZE,
   textAlign: 'left',
+  overflow: DEFAULT_EMAIL_OVERFLOW_MODE,
 };
 
 export const FIELD_RADIO_META_DEFAULT_VALUES: TRadioFieldMeta = {
@@ -363,6 +412,7 @@ export const FIELD_SIGNATURE_META_DEFAULT_VALUES: TSignatureFieldMeta = {
   type: 'signature',
   fontSize: DEFAULT_SIGNATURE_TEXT_FONT_SIZE,
   richTextSigningArea: false,
+  overflow: DEFAULT_SIGNATURE_OVERFLOW_MODE,
 };
 
 export const FIELD_META_DEFAULT_VALUES: Record<FieldType, TFieldMetaSchema> = {

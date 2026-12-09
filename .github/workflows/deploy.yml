@@ -25,6 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    timeout-minutes: 60
+
     steps:
       - name: Checkout main
         uses: actions/checkout@v4

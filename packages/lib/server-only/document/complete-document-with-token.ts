@@ -1,3 +1,10 @@
+import { DEFAULT_DOCUMENT_DATE_FORMAT } from '@documenso/lib/constants/date-formats';
+import { DEFAULT_DOCUMENT_TIME_ZONE } from '@documenso/lib/constants/time-zones';
+import { DOCUMENT_AUDIT_LOG_TYPE, RECIPIENT_DIFF_TYPE } from '@documenso/lib/types/document-audit-logs';
+import type { RequestMetadata } from '@documenso/lib/universal/extract-request-metadata';
+import { fieldsContainUnsignedRequiredField } from '@documenso/lib/utils/advanced-fields-helpers';
+import { createDocumentAuditLogData } from '@documenso/lib/utils/document-audit-logs';
+import { prisma } from '@documenso/prisma';
 import {
   DocumentSigningOrder,
   DocumentStatus,
@@ -10,50 +17,30 @@ import {
   WebhookTriggerEvents,
 } from '@prisma/client';
 import { DateTime } from 'luxon';
-
-import { DEFAULT_DOCUMENT_DATE_FORMAT } from '@documenso/lib/constants/date-formats';
-import {
-  FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN,
-  PERSONAL_ONBOARDING_EFFECTIVE_DATE_LABEL,
-} from '@documenso/lib/constants/onboarding';
+import { FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN, PERSONAL_ONBOARDING_EFFECTIVE_DATE_LABEL } from '@documenso/lib/constants/onboarding';
 import { isBase64Image } from '@documenso/lib/constants/signatures';
-import { DEFAULT_DOCUMENT_TIME_ZONE } from '@documenso/lib/constants/time-zones';
-import {
-  DOCUMENT_AUDIT_LOG_TYPE,
-  RECIPIENT_DIFF_TYPE,
-} from '@documenso/lib/types/document-audit-logs';
 import { ZTextFieldMeta } from '@documenso/lib/types/field-meta';
-import type { RequestMetadata } from '@documenso/lib/universal/extract-request-metadata';
-import {
-  fieldsContainUnsignedRequiredField,
-  isFieldUnsignedAndRequired,
-} from '@documenso/lib/utils/advanced-fields-helpers';
-import { createDocumentAuditLogData } from '@documenso/lib/utils/document-audit-logs';
-import { prisma } from '@documenso/prisma';
+import { isFieldUnsignedAndRequired } from '@documenso/lib/utils/advanced-fields-helpers';
 
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import { jobs } from '../../jobs/client';
 import type { TRecipientAccessAuth } from '../../types/document-auth';
 import { DocumentAuth } from '../../types/document-auth';
-import {
-  ZWebhookDocumentSchema,
-  mapEnvelopeToWebhookDocumentPayload,
-} from '../../types/webhook-payload';
+import { isTspEnvelope } from '../../types/signature-level';
+import { mapEnvelopeToWebhookDocumentPayload, ZWebhookDocumentSchema } from '../../types/webhook-payload';
 import { extractDocumentAuthMethods } from '../../utils/document-auth';
 import type { EnvelopeIdOptions } from '../../utils/envelope';
 import { mapSecondaryIdToDocumentId, unsafeBuildEnvelopeIdQuery } from '../../utils/envelope';
 import { logger } from '../../utils/logger';
-import { assertRecipientNotExpired } from '../../utils/recipients';
+import { getRecipientsInActiveSigningStep, isRecipientTurnBySigningOrder } from '../../utils/recipient-groups';
+import { assertRecipientNotExpired, isRecipientBefore } from '../../utils/recipients';
 import { assertRateLimit } from '../rate-limit/rate-limit-middleware';
 import { verifyOnboardingIntentEmailRateLimit } from '../rate-limit/rate-limits';
 import { getIsRecipientsTurnToSign } from '../recipient/get-is-recipient-turn';
+import { assertSenderNotDisabled } from '../user/assert-user-not-disabled';
 import { triggerWebhook } from '../webhooks/trigger/trigger-webhook';
 import { isRecipientAuthorized } from './is-recipient-authorized';
-import {
-  getOnboardingIntentSigningMode,
-  hasOnboardingIntentSigningAccess,
-} from './onboarding-intent-signing';
-import { sendPendingEmail } from './send-pending-email';
+import { getOnboardingIntentSigningMode, hasOnboardingIntentSigningAccess } from './onboarding-intent-signing';
 import { withLockedSigningSession } from './with-locked-signing-session';
 
 const assertRequiredSigningFields = (fields: Field[], recipientId: number) => {
@@ -101,10 +88,10 @@ export const completeDocumentWithToken = async ({
   accessAuthOptions,
   intentSignature,
   requestMetadata,
-  nextSigner,
+  nextSigner: dictatedNextSigner,
   recipientOverride,
 }: CompleteDocumentWithTokenOptions) => {
-  const envelope = await prisma.envelope.findFirstOrThrow({
+  const envelope = await prisma.envelope.findFirst({
     where: {
       ...unsafeBuildEnvelopeIdQuery(id, EnvelopeType.DOCUMENT),
       recipients: {
@@ -123,14 +110,25 @@ export const completeDocumentWithToken = async ({
     },
   });
 
-  const legacyDocumentId = mapSecondaryIdToDocumentId(envelope.secondaryId);
-
-  if (envelope.status !== DocumentStatus.PENDING) {
-    throw new Error(`Document ${envelope.id} must be pending`);
+  // The most common cause is a stale signing page: the document was deleted,
+  // or the recipient was removed, after the link was opened. Surface a
+  // NOT_FOUND instead of leaking a Prisma P2025 as a 500.
+  if (!envelope) {
+    throw new AppError(AppErrorCode.NOT_FOUND, {
+      message: 'Document not found for the provided signing token',
+      statusCode: 404,
+    });
   }
 
+  await assertSenderNotDisabled({ userId: envelope.userId });
+
+  const legacyDocumentId = mapSecondaryIdToDocumentId(envelope.secondaryId);
+
   if (envelope.recipients.length === 0) {
-    throw new Error(`Document ${envelope.id} has no recipient with token ${token}`);
+    throw new AppError(AppErrorCode.NOT_FOUND, {
+      message: `Document ${envelope.id} has no recipient with the provided token`,
+      statusCode: 404,
+    });
   }
 
   const [recipient] = envelope.recipients;
@@ -140,11 +138,34 @@ export const completeDocumentWithToken = async ({
   const formalKind = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.exec(externalId)?.[1];
   const isFormalOnboarding = formalKind !== undefined;
 
-  assertRecipientNotExpired(recipient);
-
+  // A retried or duplicate completion request for an already signed
+  // recipient throws a code the router resolves idempotently. This must be
+  // checked before the envelope status guard since the envelope may have
+  // been completed and sealed by the recipient's original request.
   if (recipient.signingStatus === SigningStatus.SIGNED) {
-    throw new Error(`Recipient ${recipient.id} has already signed`);
+    throw new AppError(AppErrorCode.RECIPIENT_ALREADY_SIGNED, {
+      message: `Recipient ${recipient.id} has already signed`,
+      statusCode: 400,
+    });
   }
+
+  if (envelope.status !== DocumentStatus.PENDING) {
+    const envelopeStatusErrorCode: Record<DocumentStatus, AppErrorCode> = {
+      [DocumentStatus.DRAFT]: AppErrorCode.ENVELOPE_DRAFT,
+      [DocumentStatus.COMPLETED]: AppErrorCode.ENVELOPE_COMPLETED,
+      [DocumentStatus.REJECTED]: AppErrorCode.ENVELOPE_REJECTED,
+      [DocumentStatus.CANCELLED]: AppErrorCode.ENVELOPE_CANCELLED,
+      // Unreachable: guarded by the status check above.
+      [DocumentStatus.PENDING]: AppErrorCode.INVALID_REQUEST,
+    };
+
+    throw new AppError(envelopeStatusErrorCode[envelope.status], {
+      message: `Document ${envelope.id} must be pending to be completed, found ${envelope.status}`,
+      statusCode: 400,
+    });
+  }
+
+  assertRecipientNotExpired(recipient);
 
   if (recipient.signingStatus === SigningStatus.REJECTED) {
     throw new AppError(AppErrorCode.UNKNOWN_ERROR, {
@@ -162,8 +183,7 @@ export const completeDocumentWithToken = async ({
 
     if (
       intentSigningMode === 'email_otp' &&
-      (accessAuthOptions?.type !== DocumentAuth.TWO_FACTOR_AUTH ||
-        accessAuthOptions.method !== 'email')
+      (accessAuthOptions?.type !== DocumentAuth.TWO_FACTOR_AUTH || accessAuthOptions.method !== 'email')
     ) {
       throw new AppError(AppErrorCode.TWO_FACTOR_AUTH_FAILED, {
         message: 'The recipient email verification code is required',
@@ -192,9 +212,10 @@ export const completeDocumentWithToken = async ({
     });
 
     if (!isRecipientsTurn) {
-      throw new Error(
-        `Recipient ${recipient.id} attempted to complete the document before it was their turn`,
-      );
+      throw new AppError(AppErrorCode.RECIPIENT_OUT_OF_TURN, {
+        message: `Recipient ${recipient.id} attempted to complete the document before it was their turn`,
+        statusCode: 400,
+      });
     }
   }
 
@@ -202,7 +223,7 @@ export const completeDocumentWithToken = async ({
   const submittedSignature = isIntentAgreement ? intentSignature : undefined;
   const fields = await prisma.field.findMany({ where: signingFieldScope });
   assertRequiredSigningFields(
-    fields.filter((field) => field.id !== submittedSignature?.fieldId),
+    fields.filter((field) => field.id !== submittedSignature?.fieldId && !(envelope.internalVersion === 2 && field.type === FieldType.DATE)),
     recipient.id,
   );
 
@@ -295,214 +316,244 @@ export const completeDocumentWithToken = async ({
     }
   }
 
-  await withLockedSigningSession(
-    { envelopeId: envelope.id, recipientId: recipient.id, token },
-    async (tx, current) => {
-      const lockedFields = await tx.field.findMany({ where: signingFieldScope });
-      const signedAt = new Date();
+  await withLockedSigningSession({ envelopeId: envelope.id, recipientId: recipient.id, token }, async (tx, current) => {
+    let lockedFields = await tx.field.findMany({ where: signingFieldScope });
+    const signedAt = new Date();
+    const uninsertedDateFields = lockedFields.filter((field) => field.type === FieldType.DATE && !field.inserted);
+    // Auto-insert all un-inserted date fields for V2 envelopes at completion time.
+    if (envelope.internalVersion === 2 && uninsertedDateFields.length > 0) {
+      const formattedDate = DateTime.fromJSDate(signedAt)
+        .setZone(envelope.documentMeta?.timezone ?? DEFAULT_DOCUMENT_TIME_ZONE)
+        .toFormat(envelope.documentMeta?.dateFormat ?? DEFAULT_DOCUMENT_DATE_FORMAT);
 
-      assertRequiredSigningFields(
-        lockedFields.filter((field) => field.id !== submittedSignature?.fieldId),
-        recipient.id,
-      );
+      const newDateFieldValues = {
+        customText: formattedDate,
+        inserted: true,
+      };
 
-      if (isIntentAgreement) {
-        if (
-          current.envelope.externalId !== envelope.externalId ||
-          current.recipient.email !== recipient.email ||
-          current.recipient.name !== recipient.name ||
-          current.recipient.documentDeletedAt ||
-          !hasOnboardingIntentSigningAccess(current.envelope, current.recipient)
-        ) {
-          throw new AppError(AppErrorCode.INVALID_REQUEST, {
-            message: 'Onboarding intent agreement invitation details have changed',
-          });
-        }
-
-        // The current signing session commits its own signature. A previously saved
-        // field cannot stand in for the signature submitted by this recipient.
-        const signatureFields = lockedFields.filter(
-          (field) => field.type === FieldType.SIGNATURE || field.type === FieldType.FREE_SIGNATURE,
-        );
-        const [signatureField] = signatureFields;
-        if (
-          !submittedSignature ||
-          signatureFields.length !== 1 ||
-          signatureField.type !== FieldType.SIGNATURE ||
-          signatureField.id !== submittedSignature.fieldId ||
-          signatureField.fieldMeta?.readOnly
-        ) {
-          throw new AppError(AppErrorCode.INVALID_REQUEST, {
-            message: 'The submitted signature does not match the onboarding intent signature field',
-          });
-        }
-
-        const signatureValue = submittedSignature.value.trim();
-        const isDrawnSignature = isBase64Image(signatureValue);
-        if (envelope.documentMeta?.typedSignatureEnabled === false && !isDrawnSignature) {
-          throw new AppError(AppErrorCode.INVALID_BODY, {
-            message: 'Typed signatures are not allowed. Please draw your signature',
-          });
-        }
-
-        const signatureData = {
-          recipientId: recipient.id,
-          signatureImageAsBase64: isDrawnSignature ? signatureValue : null,
-          typedSignature: isDrawnSignature ? null : signatureValue,
-          created: signedAt,
-        };
-        await tx.signature.upsert({
-          where: { fieldId: signatureField.id },
-          create: { fieldId: signatureField.id, ...signatureData },
-          update: signatureData,
-        });
-        await tx.field.update({
-          where: { id: signatureField.id },
-          data: { inserted: true, customText: '' },
-        });
-
-        if (intentSigningMode === 'email_otp') {
-          await tx.documentAuditLog.create({
-            data: createDocumentAuditLogData({
-              type: DOCUMENT_AUDIT_LOG_TYPE.DOCUMENT_ACCESS_AUTH_2FA_VALIDATED,
-              envelopeId: envelope.id,
-              requestMetadata,
-              data: {
-                recipientId: recipient.id,
-                recipientName: recipient.name,
-                recipientEmail: recipient.email,
-                verificationMethod: 'email',
-                signatureVerified: true,
-              },
-            }),
-          });
-        }
-
-        await tx.documentAuditLog.create({
-          data: createDocumentAuditLogData({
-            type: DOCUMENT_AUDIT_LOG_TYPE.DOCUMENT_FIELD_INSERTED,
-            envelopeId: envelope.id,
-            user: { name: recipient.name, email: recipient.email },
-            requestMetadata,
-            data: {
-              recipientId: recipient.id,
-              recipientName: recipient.name,
-              recipientEmail: recipient.email,
-              recipientRole: recipient.role,
-              fieldId: signatureField.secondaryId,
-              field: { type: FieldType.SIGNATURE, data: signatureValue },
-            },
-          }),
-        });
-      }
-
-      const isLegacyPersonal = externalId.startsWith('service-core-tianlong-individual-');
-      const setApplicantDate =
-        isLegacyPersonal || (formalKind === 'personal' && current.recipient.signingOrder === 1);
-      // The agreement takes effect on the date of its last signature. The existing
-      // effective-date field belongs to the applicant's fields in the template.
-      const isFinalPersonalSignature =
-        formalKind === 'personal' && current.recipient.signingOrder === 2;
-      const setReadOnlyDate = isIntentAgreement || isLegacyPersonal || isFinalPersonalSignature;
-
-      if (recipient.role === RecipientRole.SIGNER && (setReadOnlyDate || setApplicantDate)) {
-        const dateLabel = isIntentAgreement ? '簽署日期' : PERSONAL_ONBOARDING_EFFECTIVE_DATE_LABEL;
-        const readOnlyDateCandidates = isFinalPersonalSignature
-          ? await tx.field.findMany({
-              where: {
-                envelopeId: envelope.id,
-                type: FieldType.TEXT,
-                recipient: { signingOrder: 1, role: RecipientRole.SIGNER },
-              },
-            })
-          : lockedFields;
-        const dateFields = setReadOnlyDate
-          ? readOnlyDateCandidates.filter((field) => {
-              if (field.type !== FieldType.TEXT) return false;
-              const meta = ZTextFieldMeta.safeParse(field.fieldMeta);
-              return (
-                meta.success && meta.data.readOnly === true && meta.data.label?.trim() === dateLabel
-              );
-            })
-          : [];
-        const signingDates =
-          setApplicantDate || isFinalPersonalSignature
-            ? lockedFields.filter((field) => field.type === FieldType.DATE)
-            : [];
-
-        if (
-          (setReadOnlyDate && dateFields.length !== 1) ||
-          (setApplicantDate && signingDates.length !== 1)
-        ) {
-          throw new AppError(AppErrorCode.INVALID_REQUEST, {
-            message: isIntentAgreement
-              ? 'The onboarding intent template must have one read-only signing date field'
-              : 'The personal appointment template is missing its completion date fields',
-          });
-        }
-
-        const date = DateTime.fromJSDate(signedAt)
-          .setZone(envelope.documentMeta?.timezone ?? DEFAULT_DOCUMENT_TIME_ZONE)
-          .toFormat(envelope.documentMeta?.dateFormat ?? DEFAULT_DOCUMENT_DATE_FORMAT);
-
-        await tx.field.updateMany({
-          where: { id: { in: [...dateFields, ...signingDates].map((field) => field.id) } },
-          data: { customText: date, inserted: true },
-        });
-      }
-
-      await tx.recipient.update({
+      await tx.field.updateMany({
         where: {
-          id: recipient.id,
+          id: {
+            in: uninsertedDateFields.map((field) => field.id),
+          },
         },
         data: {
-          signingStatus: SigningStatus.SIGNED,
-          signedAt,
-          name: recipientName,
-          email: recipientEmail,
+          ...newDateFieldValues,
         },
       });
 
-      if (recipientEmail !== recipient.email || recipientName !== recipient.name) {
-        await tx.documentAuditLog.create({
-          data: createDocumentAuditLogData({
-            type: DOCUMENT_AUDIT_LOG_TYPE.RECIPIENT_UPDATED,
+      // Create audit log entries for each auto-inserted date field.
+      await tx.documentAuditLog.createMany({
+        data: uninsertedDateFields.map((field) =>
+          createDocumentAuditLogData({
+            type: DOCUMENT_AUDIT_LOG_TYPE.DOCUMENT_FIELD_INSERTED,
             envelopeId: envelope.id,
             user: {
-              name: recipientName,
               email: recipientEmail,
+              name: recipientName,
             },
             requestMetadata,
             data: {
-              recipientEmail: recipient.email,
-              recipientName: recipient.name,
+              recipientEmail: recipientEmail,
               recipientId: recipient.id,
+              recipientName: recipientName,
               recipientRole: recipient.role,
-              changes: [
-                {
-                  type: RECIPIENT_DIFF_TYPE.NAME,
-                  from: recipient.name,
-                  to: recipientName,
-                },
-                {
-                  type: RECIPIENT_DIFF_TYPE.EMAIL,
-                  from: recipient.email,
-                  to: recipientEmail,
-                },
-              ],
+              fieldId: field.secondaryId,
+              field: {
+                type: FieldType.DATE,
+                data: formattedDate,
+              },
+            },
+          }),
+        ),
+      });
+
+      // Update the local fields array so the subsequent validation check passes.
+      lockedFields = lockedFields.map((field) => {
+        if (field.type === FieldType.DATE && !field.inserted) {
+          return {
+            ...field,
+            ...newDateFieldValues,
+          };
+        }
+
+        return field;
+      });
+    }
+
+
+    assertRequiredSigningFields(
+      lockedFields.filter((field) => field.id !== submittedSignature?.fieldId),
+      recipient.id,
+    );
+
+    if (isIntentAgreement) {
+      if (
+        current.envelope.externalId !== envelope.externalId ||
+        current.recipient.email !== recipient.email ||
+        current.recipient.name !== recipient.name ||
+        current.recipient.documentDeletedAt ||
+        !hasOnboardingIntentSigningAccess(current.envelope, current.recipient)
+      ) {
+        throw new AppError(AppErrorCode.INVALID_REQUEST, {
+          message: 'Onboarding intent agreement invitation details have changed',
+        });
+      }
+
+      // The current signing session commits its own signature. A previously saved
+      // field cannot stand in for the signature submitted by this recipient.
+      const signatureFields = lockedFields.filter(
+        (field) => field.type === FieldType.SIGNATURE || field.type === FieldType.FREE_SIGNATURE,
+      );
+      const [signatureField] = signatureFields;
+      if (
+        !submittedSignature ||
+        signatureFields.length !== 1 ||
+        signatureField.type !== FieldType.SIGNATURE ||
+        signatureField.id !== submittedSignature.fieldId ||
+        signatureField.fieldMeta?.readOnly
+      ) {
+        throw new AppError(AppErrorCode.INVALID_REQUEST, {
+          message: 'The submitted signature does not match the onboarding intent signature field',
+        });
+      }
+
+      const signatureValue = submittedSignature.value.trim();
+      const isDrawnSignature = isBase64Image(signatureValue);
+      if (envelope.documentMeta?.typedSignatureEnabled === false && !isDrawnSignature) {
+        throw new AppError(AppErrorCode.INVALID_BODY, {
+          message: 'Typed signatures are not allowed. Please draw your signature',
+        });
+      }
+
+      const signatureData = {
+        recipientId: recipient.id,
+        signatureImageAsBase64: isDrawnSignature ? signatureValue : null,
+        typedSignature: isDrawnSignature ? null : signatureValue,
+        created: signedAt,
+      };
+      await tx.signature.upsert({
+        where: { fieldId: signatureField.id },
+        create: { fieldId: signatureField.id, ...signatureData },
+        update: signatureData,
+      });
+      await tx.field.update({
+        where: { id: signatureField.id },
+        data: { inserted: true, customText: '' },
+      });
+
+      if (intentSigningMode === 'email_otp') {
+        await tx.documentAuditLog.create({
+          data: createDocumentAuditLogData({
+            type: DOCUMENT_AUDIT_LOG_TYPE.DOCUMENT_ACCESS_AUTH_2FA_VALIDATED,
+            envelopeId: envelope.id,
+            requestMetadata,
+            data: {
+              recipientId: recipient.id,
+              recipientName: recipient.name,
+              recipientEmail: recipient.email,
+              verificationMethod: 'email',
+              signatureVerified: true,
             },
           }),
         });
       }
-
-      const authOptions = extractDocumentAuthMethods({
-        documentAuth: envelope.authOptions,
-        recipientAuth: recipient.authOptions,
-      });
 
       await tx.documentAuditLog.create({
         data: createDocumentAuditLogData({
-          type: DOCUMENT_AUDIT_LOG_TYPE.DOCUMENT_RECIPIENT_COMPLETED,
+          type: DOCUMENT_AUDIT_LOG_TYPE.DOCUMENT_FIELD_INSERTED,
+          envelopeId: envelope.id,
+          user: { name: recipient.name, email: recipient.email },
+          requestMetadata,
+          data: {
+            recipientId: recipient.id,
+            recipientName: recipient.name,
+            recipientEmail: recipient.email,
+            recipientRole: recipient.role,
+            fieldId: signatureField.secondaryId,
+            field: { type: FieldType.SIGNATURE, data: signatureValue },
+          },
+        }),
+      });
+    }
+
+    const isLegacyPersonal = externalId.startsWith('service-core-tianlong-individual-');
+    const setApplicantDate = isLegacyPersonal || (formalKind === 'personal' && current.recipient.signingOrder === 1);
+    // The agreement takes effect on the date of its last signature. The existing
+    // effective-date field belongs to the applicant's fields in the template.
+    const isFinalPersonalSignature = formalKind === 'personal' && current.recipient.signingOrder === 2;
+    const setReadOnlyDate = isIntentAgreement || isLegacyPersonal || isFinalPersonalSignature;
+
+    if (recipient.role === RecipientRole.SIGNER && (setReadOnlyDate || setApplicantDate)) {
+      const dateLabel = isIntentAgreement ? '簽署日期' : PERSONAL_ONBOARDING_EFFECTIVE_DATE_LABEL;
+      const readOnlyDateCandidates = isFinalPersonalSignature
+        ? await tx.field.findMany({
+            where: {
+              envelopeId: envelope.id,
+              type: FieldType.TEXT,
+              recipient: { signingOrder: 1, role: RecipientRole.SIGNER },
+            },
+          })
+        : lockedFields;
+      const dateFields = setReadOnlyDate
+        ? readOnlyDateCandidates.filter((field) => {
+            if (field.type !== FieldType.TEXT) return false;
+            const meta = ZTextFieldMeta.safeParse(field.fieldMeta);
+            return meta.success && meta.data.readOnly === true && meta.data.label?.trim() === dateLabel;
+          })
+        : [];
+      const signingDates =
+        setApplicantDate || isFinalPersonalSignature
+          ? lockedFields.filter((field) => field.type === FieldType.DATE)
+          : [];
+
+      if ((setReadOnlyDate && dateFields.length !== 1) || (setApplicantDate && signingDates.length !== 1)) {
+        throw new AppError(AppErrorCode.INVALID_REQUEST, {
+          message: isIntentAgreement
+            ? 'The onboarding intent template must have one read-only signing date field'
+            : 'The personal appointment template is missing its completion date fields',
+        });
+      }
+
+      const date = DateTime.fromJSDate(signedAt)
+        .setZone(envelope.documentMeta?.timezone ?? DEFAULT_DOCUMENT_TIME_ZONE)
+        .toFormat(envelope.documentMeta?.dateFormat ?? DEFAULT_DOCUMENT_DATE_FORMAT);
+
+      await tx.field.updateMany({
+        where: { id: { in: [...dateFields, ...signingDates].map((field) => field.id) } },
+        data: { customText: date, inserted: true },
+      });
+    }
+
+    const { count: updatedRecipientCount } = await tx.recipient.updateMany({
+      where: {
+        id: recipient.id,
+        signingStatus: {
+          not: SigningStatus.SIGNED,
+        },
+      },
+      data: {
+        signingStatus: SigningStatus.SIGNED,
+        signedAt,
+        name: recipientName,
+        email: recipientEmail,
+      },
+    });
+
+    // A concurrent request completed the recipient between our initial read
+    // and this transaction. Abort so the winning request handles all side
+    // effects, the router resolves this code idempotently.
+    if (updatedRecipientCount === 0) {
+      throw new AppError(AppErrorCode.RECIPIENT_ALREADY_SIGNED, {
+        message: `Recipient ${recipient.id} has already signed`,
+        statusCode: 400,
+      });
+    }
+
+    if (recipientEmail !== recipient.email || recipientName !== recipient.name) {
+      await tx.documentAuditLog.create({
+        data: createDocumentAuditLogData({
+          type: DOCUMENT_AUDIT_LOG_TYPE.RECIPIENT_UPDATED,
           envelopeId: envelope.id,
           user: {
             name: recipientName,
@@ -510,17 +561,52 @@ export const completeDocumentWithToken = async ({
           },
           requestMetadata,
           data: {
-            recipientEmail: recipientEmail,
-            recipientName: recipientName,
+            recipientEmail: recipient.email,
+            recipientName: recipient.name,
             recipientId: recipient.id,
             recipientRole: recipient.role,
-            actionAuth: authOptions.derivedRecipientActionAuth,
-            ...(intentSigningMode === 'email_link' && { intentSigningMode }),
+            changes: [
+              {
+                type: RECIPIENT_DIFF_TYPE.NAME,
+                from: recipient.name,
+                to: recipientName,
+              },
+              {
+                type: RECIPIENT_DIFF_TYPE.EMAIL,
+                from: recipient.email,
+                to: recipientEmail,
+              },
+            ],
           },
         }),
       });
-    },
-  );
+    }
+
+    const authOptions = extractDocumentAuthMethods({
+      documentAuth: envelope.authOptions,
+      recipientAuth: recipient.authOptions,
+    });
+
+    await tx.documentAuditLog.create({
+      data: createDocumentAuditLogData({
+        type: DOCUMENT_AUDIT_LOG_TYPE.DOCUMENT_RECIPIENT_COMPLETED,
+        envelopeId: envelope.id,
+        user: {
+          name: recipientName,
+          email: recipientEmail,
+        },
+        requestMetadata,
+        data: {
+          recipientEmail: recipientEmail,
+          recipientName: recipientName,
+          recipientId: recipient.id,
+          recipientRole: recipient.role,
+          actionAuth: authOptions.derivedRecipientActionAuth,
+          ...(intentSigningMode === 'email_link' && { intentSigningMode }),
+        },
+      }),
+    });
+  });
 
   const notifyRecipientCompletion = async () => {
     const envelopeWithRelations = await prisma.envelope.findUniqueOrThrow({
@@ -530,9 +616,7 @@ export const completeDocumentWithToken = async ({
 
     await triggerWebhook({
       event: WebhookTriggerEvents.DOCUMENT_RECIPIENT_COMPLETED,
-      data: ZWebhookDocumentSchema.parse(
-        mapEnvelopeToWebhookDocumentPayload(envelopeWithRelations),
-      ),
+      data: ZWebhookDocumentSchema.parse(mapEnvelopeToWebhookDocumentPayload(envelopeWithRelations)),
       userId: envelope.userId,
       teamId: envelope.teamId,
     });
@@ -671,6 +755,7 @@ export const completeDocumentWithToken = async ({
     select: {
       id: true,
       signingOrder: true,
+      signingStatus: true,
       name: true,
       email: true,
       role: true,
@@ -690,67 +775,109 @@ export const completeDocumentWithToken = async ({
   });
 
   if (pendingRecipients.length > 0) {
-    await sendPendingEmail({ id, recipientId: recipient.id });
+    await jobs.triggerJob({
+      name: 'send.document.pending.email',
+      payload: {
+        envelopeId: envelope.id,
+        recipientId: recipient.id,
+      },
+    });
 
     if (envelope.documentMeta?.signingOrder === DocumentSigningOrder.SEQUENTIAL) {
-      const [nextRecipient] = pendingRecipients;
+      const sequencing = { strictlySequential: isTspEnvelope(envelope) };
 
-      await prisma.$transaction(async (tx) => {
-        if (nextSigner && envelope.documentMeta?.allowDictateNextSigner) {
-          await tx.documentAuditLog.create({
-            data: createDocumentAuditLogData({
-              type: DOCUMENT_AUDIT_LOG_TYPE.RECIPIENT_UPDATED,
-              envelopeId: envelope.id,
-              user: {
-                name: recipientName,
-                email: recipientEmail,
-              },
-              requestMetadata,
+      const nextRecipients = getRecipientsInActiveSigningStep(pendingRecipients, sequencing);
+
+      // Peers still pending in the current step are not the "next" step:
+      // nobody advances until the whole group has completed.
+      const hasCompletedCurrentStep = nextRecipients.every((pendingRecipient) =>
+        isRecipientBefore(recipient, pendingRecipient, sequencing),
+      );
+
+      if (
+        nextRecipients.length > 0 &&
+        hasCompletedCurrentStep &&
+        // Ensure that the next recipient can actually act on the document.
+        isRecipientTurnBySigningOrder(pendingRecipients, nextRecipients[0], sequencing)
+      ) {
+        // Dictation is only allowed when advancing to a single-recipient step.
+        const canDictateNextSigner =
+          Boolean(dictatedNextSigner) &&
+          Boolean(envelope.documentMeta?.allowDictateNextSigner) &&
+          nextRecipients.length === 1;
+
+        if (canDictateNextSigner && dictatedNextSigner) {
+          await prisma.$transaction(async (tx) => {
+            const [nextRecipient] = nextRecipients;
+
+            await tx.recipient.update({
+              where: { id: nextRecipient.id },
               data: {
-                recipientEmail: nextRecipient.email,
-                recipientName: nextRecipient.name,
-                recipientId: nextRecipient.id,
-                recipientRole: nextRecipient.role,
-                changes: [
-                  {
-                    type: RECIPIENT_DIFF_TYPE.NAME,
-                    from: nextRecipient.name,
-                    to: nextSigner.name,
-                  },
-                  {
-                    type: RECIPIENT_DIFF_TYPE.EMAIL,
-                    from: nextRecipient.email,
-                    to: nextSigner.email,
-                  },
-                ],
+                sendStatus: SendStatus.SENT,
+                sentAt: new Date(),
+                name: dictatedNextSigner.name,
+                email: dictatedNextSigner.email.toLowerCase(),
               },
-            }),
+            });
+
+            await tx.documentAuditLog.create({
+              data: createDocumentAuditLogData({
+                type: DOCUMENT_AUDIT_LOG_TYPE.RECIPIENT_UPDATED,
+                envelopeId: envelope.id,
+                user: {
+                  name: recipientName,
+                  email: recipientEmail,
+                },
+                requestMetadata,
+                data: {
+                  recipientEmail: nextRecipient.email,
+                  recipientName: nextRecipient.name,
+                  recipientId: nextRecipient.id,
+                  recipientRole: nextRecipient.role,
+                  changes: [
+                    {
+                      type: RECIPIENT_DIFF_TYPE.NAME,
+                      from: nextRecipient.name,
+                      to: dictatedNextSigner.name,
+                    },
+                    {
+                      type: RECIPIENT_DIFF_TYPE.EMAIL,
+                      from: nextRecipient.email,
+                      to: dictatedNextSigner.email.toLowerCase(),
+                    },
+                  ],
+                },
+              }),
+            });
+          });
+        } else {
+          await prisma.recipient.updateMany({
+            where: {
+              id: {
+                in: nextRecipients.map((nextRecipient) => nextRecipient.id),
+              },
+            },
+            data: {
+              sendStatus: SendStatus.SENT,
+              sentAt: new Date(),
+            },
           });
         }
 
-        await tx.recipient.update({
-          where: { id: nextRecipient.id },
-          data: {
-            sendStatus: SendStatus.SENT,
-            ...(nextSigner && envelope.documentMeta?.allowDictateNextSigner
-              ? {
-                  name: nextSigner.name,
-                  email: nextSigner.email,
-                }
-              : {}),
-          },
-        });
-      });
-
-      await jobs.triggerJob({
-        name: 'send.signing.requested.email',
-        payload: {
-          userId: envelope.userId,
-          documentId: legacyDocumentId,
-          recipientId: nextRecipient.id,
-          requestMetadata,
-        },
-      });
+        await Promise.allSettled(
+          nextRecipients.map((nextRecipient) =>
+            jobs.triggerJob({
+              name: 'send.signing.requested.email',
+              payload: {
+                userId: envelope.userId,
+                documentId: legacyDocumentId,
+                recipientId: nextRecipient.id,
+                requestMetadata,
+              },
+            }),
+          ),
+        );
+      }
     }
   }
 

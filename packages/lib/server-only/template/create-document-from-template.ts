@@ -1,3 +1,5 @@
+import type { TEnvelopeExpirationPeriod } from '../../constants/envelope-expiration';
+
 import type { Prisma } from '@prisma/client';
 import {
   DocumentDistributionMethod,
@@ -15,11 +17,9 @@ import {
 } from '@prisma/client';
 import { DateTime } from 'luxon';
 import { match } from 'ts-pattern';
-
 import { nanoid, prefixedId } from '@documenso/lib/universal/id';
 import { prisma } from '@documenso/prisma';
 import { isSignatureFieldType } from '@documenso/prisma/guards/is-signature-field';
-
 import { DEFAULT_DOCUMENT_DATE_FORMAT } from '../../constants/date-formats';
 import type { SupportedLanguageCodes } from '../../constants/i18n';
 import {
@@ -40,6 +40,7 @@ import type {
   TTextFieldMeta,
 } from '../../types/field-meta';
 import {
+  ZBaseFieldMeta,
   ZCheckboxFieldMeta,
   ZDateFieldMeta,
   ZDropdownFieldMeta,
@@ -48,13 +49,10 @@ import {
   ZSignatureFieldMeta,
   ZTextFieldMeta,
 } from '../../types/field-meta';
-import {
-  ZWebhookDocumentSchema,
-  mapEnvelopeToWebhookDocumentPayload,
-} from '../../types/webhook-payload';
+import { mapEnvelopeToWebhookDocumentPayload, ZWebhookDocumentSchema } from '../../types/webhook-payload';
 import type { ApiRequestMetadata } from '../../universal/extract-request-metadata';
 import { getFileServerSide } from '../../universal/upload/get-file.server';
-import { putPdfFileServerSide } from '../../universal/upload/put-file.server';
+import { putNormalizedPdfFileServerSide } from '../../universal/upload/put-file.server';
 import { extractDerivedDocumentMeta } from '../../utils/document';
 import { createDocumentAuditLogData } from '../../utils/document-audit-logs';
 import {
@@ -69,13 +67,17 @@ import { buildTeamWhereQuery } from '../../utils/teams';
 import { hasOnboardingIntentSigningAccess } from '../document/onboarding-intent-signing';
 import { getEnvelopeWhereInput } from '../envelope/get-envelope-by-id';
 import { incrementDocumentId } from '../envelope/increment-id';
+import { ZSignatureLevelSchema } from '../../types/signature-level';
+import { buildEnvelopeContentCopyData } from '../../utils/envelope-content';
+import { assertOrganisationRatesAndLimits } from '../rate-limit/assert-organisation-rates-and-limits';
+import { assignOmittedRecipientSigningOrders } from '../recipient/assign-omitted-recipient-signing-orders';
+import { assertCompatibleRecipientGrouping } from '../signature-level/assert-compatible-recipient-grouping';
+import { assertCompatibleRecipientRole } from '../signature-level/assert-compatible-recipient-role';
+import { resolveSignatureLevel } from '../signature-level/resolve-signature-level';
 import { getTeamSettings } from '../team/get-team-settings';
 import { triggerWebhook } from '../webhooks/trigger/trigger-webhook';
 
-type FinalRecipient = Pick<
-  Recipient,
-  'name' | 'email' | 'role' | 'authOptions' | 'signingOrder' | 'token'
-> & {
+type FinalRecipient = Pick<Recipient, 'name' | 'email' | 'role' | 'authOptions' | 'signingOrder' | 'token'> & {
   templateRecipientId: number;
   fields: Field[];
 };
@@ -123,6 +125,8 @@ export type CreateDocumentFromTemplateOptions = {
     type?: 'link';
   }>;
 
+  includeContents?: boolean;
+
   /**
    * Values that will override the predefined values in the template.
    */
@@ -142,6 +146,7 @@ export type CreateDocumentFromTemplateOptions = {
     typedSignatureEnabled?: boolean;
     uploadSignatureEnabled?: boolean;
     drawSignatureEnabled?: boolean;
+    envelopeExpirationPeriod?: TEnvelopeExpirationPeriod | null;
   };
   requestMetadata: ApiRequestMetadata;
 };
@@ -162,6 +167,7 @@ const getUpdatedFieldMeta = (field: Field, prefillField?: TFieldMetaPrefillField
   // We've already validated that the field types match at a higher level
   // Start with the existing field meta or an empty object
   const existingMeta = field.fieldMeta || {};
+  const existingBaseMeta = ZBaseFieldMeta.safeParse(existingMeta).data;
 
   // Apply type-specific updates based on the prefill field type using ts-pattern
   return match(prefillField)
@@ -175,8 +181,8 @@ const getUpdatedFieldMeta = (field: Field, prefillField?: TFieldMetaPrefillField
       const meta: TTextFieldMeta = {
         ...existingMeta,
         type: 'text',
-        label: field.label,
-        placeholder: field.placeholder,
+        label: field.label ?? existingBaseMeta?.label,
+        placeholder: field.placeholder ?? existingBaseMeta?.placeholder,
         text: field.value,
       };
 
@@ -192,8 +198,8 @@ const getUpdatedFieldMeta = (field: Field, prefillField?: TFieldMetaPrefillField
       const meta: TNumberFieldMeta = {
         ...existingMeta,
         type: 'number',
-        label: field.label,
-        placeholder: field.placeholder,
+        label: field.label ?? existingBaseMeta?.label,
+        placeholder: field.placeholder ?? existingBaseMeta?.placeholder,
         value: field.value,
       };
 
@@ -240,7 +246,7 @@ const getUpdatedFieldMeta = (field: Field, prefillField?: TFieldMetaPrefillField
       const meta: TRadioFieldMeta = {
         ...existingMeta,
         type: 'radio',
-        label: field.label,
+        label: field.label ?? existingBaseMeta?.label,
         values: newValues,
         direction: radioMeta.direction ?? 'vertical',
       };
@@ -296,7 +302,7 @@ const getUpdatedFieldMeta = (field: Field, prefillField?: TFieldMetaPrefillField
       const meta: TCheckboxFieldMeta = {
         ...existingMeta,
         type: 'checkbox',
-        label: field.label,
+        label: field.label ?? existingBaseMeta?.label,
         values: newValues,
         direction: checkboxMeta.direction ?? 'vertical',
       };
@@ -326,7 +332,7 @@ const getUpdatedFieldMeta = (field: Field, prefillField?: TFieldMetaPrefillField
       const meta: TDropdownFieldMeta = {
         ...existingMeta,
         type: 'dropdown',
-        label: field.label,
+        label: field.label ?? existingBaseMeta?.label,
         defaultValue: field.value,
       };
 
@@ -349,7 +355,29 @@ export const createDocumentFromTemplate = async ({
   prefillFields,
   richTextSigningAreaFieldIds,
   attachments,
+  includeContents = true,
 }: CreateDocumentFromTemplateOptions) => {
+  const templateInclude = {
+    team: { select: { organisationId: true } },
+    recipients: {
+      include: {
+        fields: true,
+      },
+      // Unordered template recipients are numbered in this sequence.
+      orderBy: [
+        { signingOrder: { sort: 'asc', nulls: 'last' } },
+        { id: 'asc' },
+      ] satisfies Prisma.RecipientOrderByWithRelationInput[],
+    },
+    envelopeItems: {
+      include: {
+        documentData: true,
+      },
+    },
+    contents: true,
+    documentMeta: true,
+  } as const;
+
   const { envelopeWhereInput } = await getEnvelopeWhereInput({
     id,
     type: EnvelopeType.TEMPLATE,
@@ -357,22 +385,7 @@ export const createDocumentFromTemplate = async ({
     teamId,
   });
 
-  const template = await prisma.envelope.findUnique({
-    where: envelopeWhereInput,
-    include: {
-      recipients: {
-        include: {
-          fields: true,
-        },
-      },
-      envelopeItems: {
-        include: {
-          documentData: true,
-        },
-      },
-      documentMeta: true,
-    },
-  });
+  const template = await prisma.envelope.findFirst({ where: envelopeWhereInput, include: templateInclude });
 
   if (!template) {
     throw new AppError(AppErrorCode.NOT_FOUND, {
@@ -412,9 +425,7 @@ export const createDocumentFromTemplate = async ({
 
   // Check that all the passed in recipient IDs can be associated with a template recipient.
   recipients.forEach((recipient) => {
-    const foundRecipient = template.recipients.find(
-      (templateRecipient) => templateRecipient.id === recipient.id,
-    );
+    const foundRecipient = template.recipients.find((templateRecipient) => templateRecipient.id === recipient.id);
 
     if (!foundRecipient) {
       throw new AppError(AppErrorCode.INVALID_BODY, {
@@ -451,16 +462,14 @@ export const createDocumentFromTemplate = async ({
       ))
   ) {
     throw new AppError(AppErrorCode.INVALID_REQUEST, {
-      message:
-        'Onboarding intent template requires one signer with the configured email signing mode',
+      message: 'Onboarding intent template requires one signer with the configured email signing mode',
     });
   }
 
   const formalKind = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.exec(externalId ?? '')?.[1];
   if (formalKind) {
     const signingOrder = override?.signingOrder ?? template.documentMeta?.signingOrder;
-    const distributionMethod =
-      override?.distributionMethod ?? template.documentMeta?.distributionMethod;
+    const distributionMethod = override?.distributionMethod ?? template.documentMeta?.distributionMethod;
     const order = finalRecipients.map((recipient) => recipient.signingOrder).sort();
 
     if (
@@ -485,8 +494,7 @@ export const createDocumentFromTemplate = async ({
   }
 
   if (formalKind === 'personal') {
-    const applicantFields =
-      finalRecipients.find(({ signingOrder }) => signingOrder === 1)?.fields ?? [];
+    const applicantFields = finalRecipients.find(({ signingOrder }) => signingOrder === 1)?.fields ?? [];
     const eachSignerHasRequiredDate = finalRecipients.every(({ fields }) => {
       const dates = fields.filter((field) => field.type === FieldType.DATE);
       const meta = ZDateFieldMeta.safeParse(dates[0]?.fieldMeta);
@@ -514,6 +522,10 @@ export const createDocumentFromTemplate = async ({
   // Key = original envelope item ID
   // Value = duplicated envelope item ID.
   const oldEnvelopeItemToNewEnvelopeItemIdMap: Record<string, string> = {};
+
+  // Only items given a custom file are tracked, since the template's own files
+  // have the pages its contents were placed on.
+  const replacedEnvelopeItemPageCounts = new Map<string, number>();
 
   // Duplicate the envelope item data.
   // Note: This is duplicated in createDocumentFromDirectTemplate
@@ -551,17 +563,21 @@ export const createDocumentFromTemplate = async ({
 
         const titleToUse = item.title || finalEnvelopeTitle;
 
-        const duplicatedFile = await putPdfFileServerSide(
+        const { documentData: newDocumentData, filePageCount } = await putNormalizedPdfFileServerSide(
           {
             name: titleToUse,
             type: 'application/pdf',
             arrayBuffer: async () => Promise.resolve(buffer),
           },
-          undefined,
+          {
+            initialData: documentDataToDuplicate.data,
+          },
           database,
         );
 
-        const newDocumentData = duplicatedFile.documentData;
+        if (foundCustomDocumentData) {
+          replacedEnvelopeItemPageCounts.set(item.id, filePageCount);
+        }
 
         const newEnvelopeItemId = prefixedId('envelope_item');
 
@@ -582,38 +598,78 @@ export const createDocumentFromTemplate = async ({
   // An idempotent request claims its envelope ID before copying any PDF data.
   const envelopeItemsToCreate = envelopeId ? undefined : await duplicateEnvelopeItems();
 
+  // Enforce the organisation document-creation limit before creating the document.
+  await assertOrganisationRatesAndLimits({
+    organisationId: template.team.organisationId,
+    type: 'document',
+    count: 1,
+  });
+
   const incrementedDocumentId = await incrementDocumentId();
 
-  const documentMeta = extractDerivedDocumentMeta(settings, {
-    subject: override?.subject || template.documentMeta?.subject,
-    message: override?.message || template.documentMeta?.message,
-    timezone: override?.timezone || template.documentMeta?.timezone,
-    dateFormat: override?.dateFormat || template.documentMeta?.dateFormat,
-    redirectUrl: override?.redirectUrl || template.documentMeta?.redirectUrl,
-    distributionMethod: override?.distributionMethod || template.documentMeta?.distributionMethod,
-    emailSettings: override?.emailSettings || template.documentMeta?.emailSettings,
-    signingOrder: override?.signingOrder || template.documentMeta?.signingOrder,
-    language: override?.language || template.documentMeta?.language || settings.documentLanguage,
-    typedSignatureEnabled:
-      override?.typedSignatureEnabled ?? template.documentMeta?.typedSignatureEnabled,
-    uploadSignatureEnabled:
-      override?.uploadSignatureEnabled ?? template.documentMeta?.uploadSignatureEnabled,
-    drawSignatureEnabled:
-      override?.drawSignatureEnabled ?? template.documentMeta?.drawSignatureEnabled,
-    // Formal onboarding binds both parties when the document is issued.
-    allowDictateNextSigner: formalKind
-      ? false
-      : (override?.allowDictateNextSigner ?? template.documentMeta?.allowDictateNextSigner),
+  // Carry the template's level forward, coercing if the instance mode has
+  // changed since the template was created. ZSignatureLevelSchema parses the
+  // free-form TEXT column defensively. Resolved before meta extraction so
+  // signingOrder picks up the TSP-appropriate default + assertion.
+  const signatureLevel = resolveSignatureLevel({
+    requested: ZSignatureLevelSchema.parse(template.signatureLevel),
+    strict: false,
   });
+
+  const requestedOrderRecipients = finalRecipients.filter((finalRecipient) => {
+    const override = recipients.find((recipient) => recipient.id === finalRecipient.templateRecipientId);
+
+    return typeof override?.signingOrder === 'number';
+  });
+
+  assertCompatibleRecipientGrouping({
+    signatureLevel,
+    recipients: requestedOrderRecipients,
+    existingRecipients: finalRecipients.filter((recipient) => !requestedOrderRecipients.includes(recipient)),
+  });
+
+  const allFinalRecipients = assignOmittedRecipientSigningOrders({
+    recipients: finalRecipients,
+  });
+
+  for (const recipient of allFinalRecipients) {
+    assertCompatibleRecipientRole({ signatureLevel, role: recipient.role });
+  }
+
+  const documentMeta = extractDerivedDocumentMeta(
+    settings,
+    {
+      subject: override?.subject || template.documentMeta?.subject,
+      message: override?.message || template.documentMeta?.message,
+      timezone: override?.timezone || template.documentMeta?.timezone,
+      dateFormat: override?.dateFormat || template.documentMeta?.dateFormat,
+      redirectUrl: override?.redirectUrl || template.documentMeta?.redirectUrl,
+      distributionMethod: override?.distributionMethod || template.documentMeta?.distributionMethod,
+      emailSettings: override?.emailSettings || template.documentMeta?.emailSettings,
+      signingOrder: override?.signingOrder || template.documentMeta?.signingOrder,
+      language: override?.language || template.documentMeta?.language || settings.documentLanguage,
+      typedSignatureEnabled: override?.typedSignatureEnabled ?? template.documentMeta?.typedSignatureEnabled,
+      uploadSignatureEnabled: override?.uploadSignatureEnabled ?? template.documentMeta?.uploadSignatureEnabled,
+      drawSignatureEnabled: override?.drawSignatureEnabled ?? template.documentMeta?.drawSignatureEnabled,
+      allowDictateNextSigner: formalKind
+        ? false
+        : (override?.allowDictateNextSigner ?? template.documentMeta?.allowDictateNextSigner),
+      envelopeExpirationPeriod: override?.envelopeExpirationPeriod ?? template.documentMeta?.envelopeExpirationPeriod,
+    },
+    signatureLevel,
+  );
+
+  const createdEnvelopeId = envelopeId ?? prefixedId('envelope');
 
   const createEnvelope = async (tx: Prisma.TransactionClient) => {
     const metadata = await tx.documentMeta.create({ data: documentMeta });
     const envelope = await tx.envelope.create({
       data: {
-        id: envelopeId ?? prefixedId('envelope'),
+        id: createdEnvelopeId,
         secondaryId: incrementedDocumentId.formattedDocumentId,
         type: EnvelopeType.DOCUMENT,
         internalVersion: template.internalVersion,
+        signatureLevel,
         qrToken: prefixedId('qr'),
         source: DocumentSource.TEMPLATE,
         externalId: externalId || template.externalId,
@@ -632,23 +688,19 @@ export const createDocumentFromTemplate = async ({
         documentMetaId: metadata.id,
         recipients: {
           createMany: {
-            data: finalRecipients.map((recipient) => {
+            data: allFinalRecipients.map((recipient) => {
               const authOptions = ZRecipientAuthOptionsSchema.parse(recipient?.authOptions);
 
               return {
-                email: recipient.email,
+                email: recipient.email.toLowerCase(),
                 name: recipient.name,
                 role: recipient.role,
                 authOptions: createRecipientAuthOptions({
                   accessAuth: authOptions.accessAuth,
                   actionAuth: authOptions.actionAuth,
                 }),
-                sendStatus:
-                  recipient.role === RecipientRole.CC ? SendStatus.SENT : SendStatus.NOT_SENT,
-                signingStatus:
-                  recipient.role === RecipientRole.CC
-                    ? SigningStatus.SIGNED
-                    : SigningStatus.NOT_SIGNED,
+                sendStatus: recipient.role === RecipientRole.CC ? SendStatus.SENT : SendStatus.NOT_SENT,
+                signingStatus: recipient.role === RecipientRole.CC ? SigningStatus.SIGNED : SigningStatus.NOT_SIGNED,
                 signingOrder: recipient.signingOrder,
                 token: recipient.token,
               };
@@ -671,14 +723,31 @@ export const createDocumentFromTemplate = async ({
         data: items.map((item) => ({ ...item, envelopeId: envelope.id })),
       });
     }
+    const contentsToCopy = template.contents.filter((content) => {
+      const replacedPageCount = replacedEnvelopeItemPageCounts.get(content.envelopeItemId);
+
+      return replacedPageCount === undefined || content.contentMeta.page <= replacedPageCount;
+    });
+
+    const contentsToCreate = includeContents
+      ? buildEnvelopeContentCopyData({
+          contents: contentsToCopy,
+          envelopeId: createdEnvelopeId,
+          envelopeItemIdMap: oldEnvelopeItemToNewEnvelopeItemIdMap,
+        })
+      : [];
+
+    if (contentsToCreate.length > 0) {
+      await tx.envelopeContent.createMany({
+        data: contentsToCreate,
+      });
+    }
 
     let fieldsToCreate: FieldToCreatePayload[] = [];
     const templateFieldIds: number[] = [];
 
     // Get all template field IDs first so we can validate later
-    const allTemplateFieldIds = finalRecipients.flatMap((recipient) =>
-      recipient.fields.map((field) => field.id),
-    );
+    const allTemplateFieldIds = finalRecipients.flatMap((recipient) => recipient.fields.map((field) => field.id));
 
     if (prefillFields?.length) {
       // Validate that all prefill field IDs exist in the template
@@ -800,17 +869,14 @@ export const createDocumentFromTemplate = async ({
                 }
 
                 payload.customText = DateTime.fromJSDate(date).toFormat(
-                  template.documentMeta?.dateFormat ?? DEFAULT_DOCUMENT_DATE_FORMAT,
+                  documentMeta.dateFormat ?? DEFAULT_DOCUMENT_DATE_FORMAT,
                 );
 
                 payload.inserted = true;
                 payload.displayValueForRichText = payload.customText;
               })
               .otherwise((selector) => {
-                if (
-                  selector.type === 'text' &&
-                  (field.type === FieldType.NAME || field.type === FieldType.EMAIL)
-                ) {
+                if (selector.type === 'text' && (field.type === FieldType.NAME || field.type === FieldType.EMAIL)) {
                   if (typeof selector.value !== 'string') {
                     throw new AppError(AppErrorCode.INVALID_BODY, {
                       message: `Invalid value for ${field.type} field ${field.id}: expected string, got ${typeof selector.value}`,
@@ -835,17 +901,12 @@ export const createDocumentFromTemplate = async ({
                     payload.customText = meta.value;
                     payload.inserted = true;
                     payload.displayValueForRichText = meta.value;
-                  } else if (
-                    selector.type === 'dropdown' &&
-                    typeof meta.defaultValue === 'string'
-                  ) {
+                  } else if (selector.type === 'dropdown' && typeof meta.defaultValue === 'string') {
                     payload.customText = meta.defaultValue;
                     payload.inserted = true;
                     payload.displayValueForRichText = meta.defaultValue;
                   } else if (selector.type === 'radio' && Array.isArray(meta.values)) {
-                    const idx = meta.values.findIndex(
-                      (v: { checked?: boolean }) => v?.checked === true,
-                    );
+                    const idx = meta.values.findIndex((v: { checked?: boolean }) => v?.checked === true);
                     if (idx >= 0) {
                       const checkedOption = meta.values[idx] as { value?: string };
                       payload.customText = toRadioCustomText(idx);
@@ -860,9 +921,7 @@ export const createDocumentFromTemplate = async ({
                     if (indices.length > 0) {
                       const checkedValues = meta.values
                         .filter((v: { checked?: boolean }) => v?.checked)
-                        .map((v: { value?: string }) =>
-                          typeof v?.value === 'string' ? v.value : '',
-                        )
+                        .map((v: { value?: string }) => (typeof v?.value === 'string' ? v.value : ''))
                         .filter(Boolean)
                         .join(', ');
                       payload.customText = toCheckboxCustomText(indices);
@@ -927,9 +986,7 @@ export const createDocumentFromTemplate = async ({
         }
         const newId = oldFieldIdToNewFieldIdMap[oldIdNum];
         const idToUse = newId !== undefined ? newId : oldIdNum;
-        return optionIndex !== undefined
-          ? `{{field:${idToUse}:${optionIndex}}}`
-          : `{{field:${idToUse}}}`;
+        return optionIndex !== undefined ? `{{field:${idToUse}:${optionIndex}}}` : `{{field:${idToUse}}}`;
       });
     };
 
@@ -939,9 +996,7 @@ export const createDocumentFromTemplate = async ({
     });
     for (const templateItem of template.envelopeItems) {
       const newEnvelopeItemId = oldEnvelopeItemToNewEnvelopeItemIdMap[templateItem.id];
-      const createdItem = newEnvelopeItemId
-        ? createdEnvelopeItems.find((c) => c.id === newEnvelopeItemId)
-        : undefined;
+      const createdItem = newEnvelopeItemId ? createdEnvelopeItems.find((c) => c.id === newEnvelopeItemId) : undefined;
       if (templateItem?.richTextContent && createdItem) {
         const processed = processRichTextPlaceholders(templateItem.richTextContent);
         if (processed !== templateItem.richTextContent) {

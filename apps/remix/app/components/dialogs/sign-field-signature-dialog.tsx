@@ -1,18 +1,12 @@
-import { useState } from 'react';
 
-import { Trans } from '@lingui/react/macro';
 import { Loader2 } from 'lucide-react';
-import { createCallable } from 'react-call';
 
 import { Button } from '@documenso/ui/primitives/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@documenso/ui/primitives/dialog';
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@documenso/ui/primitives/dialog';
 import { SignaturePad } from '@documenso/ui/primitives/signature-pad';
+import { Trans } from '@lingui/react/macro';
+import { useState } from 'react';
+import { createCallable } from 'react-call';
 
 import { DocumentSigningDisclosure } from '../general/document-signing/document-signing-disclosure';
 
@@ -24,18 +18,8 @@ export type SignFieldSignatureDialogProps = {
   drawSignatureEnabled?: boolean;
 };
 
-export const SignFieldSignatureDialog = createCallable<
-  SignFieldSignatureDialogProps,
-  string | null
->(
-  ({
-    call,
-    fullName,
-    typedSignatureEnabled,
-    uploadSignatureEnabled,
-    drawSignatureEnabled,
-    initialSignature,
-  }) => {
+export const SignFieldSignatureDialog = createCallable<SignFieldSignatureDialogProps, string | null>(
+  ({ call, fullName, typedSignatureEnabled, uploadSignatureEnabled, drawSignatureEnabled, initialSignature }) => {
     const [localSignature, setLocalSignature] = useState(initialSignature);
     const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -58,7 +42,17 @@ export const SignFieldSignatureDialog = createCallable<
           }
         }}
       >
-        <DialogContent position="center">
+        <DialogContent
+          position="center"
+          onOpenAutoFocus={(event) => {
+            if (!(event.currentTarget instanceof HTMLElement)) {
+              return;
+            }
+
+            event.preventDefault();
+            event.currentTarget.focus({ preventScroll: true });
+          }}
+        >
           <div className="relative">
             {isSubmitting && (
               <div className="absolute inset-0 z-10 flex items-center justify-center rounded-md bg-background/80">
@@ -97,11 +91,7 @@ export const SignFieldSignatureDialog = createCallable<
               <Trans>Cancel</Trans>
             </Button>
 
-            <Button
-              type="button"
-              disabled={!localSignature || isSubmitting}
-              onClick={handleSign}
-            >
+            <Button type="button" disabled={!localSignature || isSubmitting} onClick={handleSign}>
               {isSubmitting ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               ) : null}

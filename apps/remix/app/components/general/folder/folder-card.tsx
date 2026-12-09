@@ -1,18 +1,6 @@
-import { Plural, Trans } from '@lingui/react/macro';
-import { FolderType } from '@prisma/client';
-import {
-  ArrowRightIcon,
-  FolderIcon,
-  FolderPlusIcon,
-  MoreVerticalIcon,
-  PinIcon,
-  SettingsIcon,
-} from 'lucide-react';
-import { Link } from 'react-router';
-
 import { formatDocumentsPath, formatTemplatesPath } from '@documenso/lib/utils/teams';
 import { trpc } from '@documenso/trpc/react';
-import { type TFolderWithSubfolders } from '@documenso/trpc/server/folder-router/schema';
+import type { TFolderWithSubfolders } from '@documenso/trpc/server/folder-router/schema';
 import { Button } from '@documenso/ui/primitives/button';
 import { Card, CardContent } from '@documenso/ui/primitives/card';
 import {
@@ -22,6 +10,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@documenso/ui/primitives/dropdown-menu';
+import { Plural, Trans } from '@lingui/react/macro';
+import { FolderType } from '@prisma/client';
+import { ArrowRightIcon, FolderIcon, FolderPlusIcon, MoreVerticalIcon, PinIcon, SettingsIcon } from 'lucide-react';
+import { Link } from 'react-router';
 
 import { useCurrentTeam } from '~/providers/team';
 
@@ -39,9 +31,7 @@ export const FolderCard = ({ folder, onMove, onSettings, onDelete }: FolderCardP
 
   const formatPath = () => {
     const rootPath =
-      folder.type === FolderType.DOCUMENT
-        ? formatDocumentsPath(team.url)
-        : formatTemplatesPath(team.url);
+      folder.type === FolderType.DOCUMENT ? formatDocumentsPath(team.url) : formatTemplatesPath(team.url);
 
     return `${rootPath}/f/${folder.id}`;
   };
@@ -98,12 +88,7 @@ export const FolderCard = ({ folder, onMove, onSettings, onDelete }: FolderCardP
 
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-8 w-8 p-0"
-                    data-testid="folder-card-more-button"
-                  >
+                  <Button variant="ghost" size="sm" className="h-8 w-8 p-0" data-testid="folder-card-more-button">
                     <MoreVerticalIcon className="h-4 w-4" />
                   </Button>
                 </DropdownMenuTrigger>

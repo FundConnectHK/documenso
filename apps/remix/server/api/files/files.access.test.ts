@@ -1,3 +1,4 @@
+import { RouterContextProvider } from 'react-router';
 import { Hono } from 'hono';
 import pino from 'pino';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -93,13 +94,16 @@ const workspacePreviewPaths = [
   '/envelope/envelope_1/envelopeItem/item_1',
   '/envelope/envelope_1/envelopeItem/item_1/dataId/data_1/current/item.pdf',
 ];
-const resourceRequest = async (itemId: string) =>
-  await downloadRecipientFile({
+const resourceRequest = async (itemId: string) => {
+  const url = new URL(`http://localhost/sign/test-recipient/download/${itemId}`);
+  return await downloadRecipientFile({
+    url,
     params: { token: recipient.token, itemId },
-    request: new Request(`http://localhost/sign/test-recipient/download/${itemId}`),
-    context: {},
-    unstable_pattern: '/sign/:token/download/:itemId',
+    request: new Request(url),
+    context: new RouterContextProvider(),
+    pattern: '/sign/:token/download/:itemId',
   });
+};
 
 beforeEach(() => {
   vi.resetAllMocks();

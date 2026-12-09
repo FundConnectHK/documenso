@@ -16,6 +16,7 @@ export const EnvelopeEditorRenderProviderWrapper = ({
     <EnvelopeRenderProvider
       envelope={envelope}
       fields={envelope.fields}
+      contents={envelope.contents}
       recipients={envelope.recipients}
       token={token}
     >
