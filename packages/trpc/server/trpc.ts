@@ -35,6 +35,8 @@ const t = initTRPC
   .meta<TrpcRouteMeta>()
   .context<TrpcContext>()
   .create({
+    // Stack traces belong in server logs, including when a hosted build runs in dev mode.
+    isDev: false,
     transformer: dataTransformer,
     errorFormatter(opts) {
       const { shape, error, ctx } = opts;
