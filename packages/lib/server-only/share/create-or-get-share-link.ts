@@ -23,7 +23,7 @@ export const createOrGetShareLink = async ({ documentId, ...options }: CreateSha
     EnvelopeType.DOCUMENT,
   );
   const participant = await match(options)
-    .with({ token: P.string }, ({ token }) =>
+    .with({ token: P.string }, async ({ token }) =>
       prisma.recipient.findFirst({
         where: { token, envelope: document },
         select: { envelopeId: true, email: true },
