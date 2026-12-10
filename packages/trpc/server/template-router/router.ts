@@ -1,7 +1,9 @@
 import type { Envelope } from '@prisma/client';
-import { DocumentDataType, EnvelopeType } from '@prisma/client';
+import { DocumentDataType, EnvelopeType, Prisma } from '@prisma/client';
+import { createHash } from 'node:crypto';
 
 import { getServerLimits } from '@documenso/ee/server-only/limits/server';
+import { ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '@documenso/lib/constants/onboarding';
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
 import { jobs } from '@documenso/lib/jobs/client';
 import { createDocumentData } from '@documenso/lib/server-only/document-data/create-document-data';
@@ -27,7 +29,9 @@ import { mapSecondaryIdToTemplateId } from '@documenso/lib/utils/envelope';
 import { mapFieldToLegacyField } from '@documenso/lib/utils/fields';
 import { mapRecipientToLegacyRecipient } from '@documenso/lib/utils/recipients';
 import { mapEnvelopeToTemplateLite } from '@documenso/lib/utils/templates';
+import { prisma } from '@documenso/prisma';
 
+import { ZDocumentExternalIdSchema } from '../document-router/schema';
 import { ZGenericSuccessResponse, ZSuccessResponseSchema } from '../schema';
 import { authenticatedProcedure, maybeAuthenticatedProcedure, router } from '../trpc';
 import {
@@ -452,6 +456,12 @@ export const templateRouter = router({
     .output(ZCreateDocumentFromTemplateResponseSchema)
     .mutation(async ({ ctx, input }) => {
       const { teamId } = ctx;
+      const externalId = ZDocumentExternalIdSchema.safeParse(
+        ctx.req.headers.get('X-Documenso-External-Id') ?? '',
+      );
+      if (!externalId.success) {
+        throw new AppError(AppErrorCode.INVALID_BODY, { message: 'Invalid external ID' });
+      }
       const {
         templateId,
         recipients,
@@ -467,6 +477,41 @@ export const templateRouter = router({
           templateId,
         },
       });
+
+      const isOnboardingDraft = ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(externalId.data);
+      const onboardingDraftId = isOnboardingDraft
+        ? `envelope_${createHash('sha256').update(`${teamId}:${externalId.data}`).digest('hex').slice(0, 32)}`
+        : undefined;
+      const findOnboardingDraft = async (id: string) => {
+        const draft = await prisma.envelope.findUnique({ where: { id } });
+        if (
+          draft &&
+          (draft.teamId !== teamId ||
+            draft.externalId !== externalId.data ||
+            draft.templateId !== templateId ||
+            draft.deletedAt ||
+            draft.signingRevokedAt)
+        ) {
+          throw new AppError(AppErrorCode.INVALID_REQUEST, { message: 'Invalid onboarding draft' });
+        }
+        return draft;
+      };
+
+      if (onboardingDraftId) {
+        if (distributeDocument) {
+          throw new AppError(AppErrorCode.INVALID_REQUEST, {
+            message: 'Onboarding documents must first be created as drafts',
+          });
+        }
+        const existing = await findOnboardingDraft(onboardingDraftId);
+        if (existing) {
+          return getDocumentWithDetailsById({
+            id: { type: 'envelopeId', id: existing.id },
+            userId: ctx.user.id,
+            teamId,
+          });
+        }
+      }
 
       const limits = await getServerLimits({ userId: ctx.user.id, teamId });
 
@@ -489,6 +534,8 @@ export const templateRouter = router({
           type: 'templateId',
           id: templateId,
         },
+        externalId: externalId.data || undefined,
+        envelopeId: onboardingDraftId,
         teamId,
         userId: ctx.user.id,
         recipients,
@@ -497,6 +544,18 @@ export const templateRouter = router({
         folderId,
         prefillFields,
         richTextSigningAreaFieldIds,
+      }).catch(async (error) => {
+        if (
+          onboardingDraftId &&
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2002'
+        ) {
+          const existing = await findOnboardingDraft(onboardingDraftId);
+          if (existing) {
+            return existing;
+          }
+        }
+        throw error;
       });
 
       if (distributeDocument) {

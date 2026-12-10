@@ -163,6 +163,12 @@ export const ZCompleteDocumentWithTokenMutationSchema = z.object({
   token: z.string(),
   documentId: z.number(),
   accessAuthOptions: ZRecipientAccessAuthSchema.optional(),
+  intentSignature: z
+    .object({
+      fieldId: z.number().int().positive(),
+      value: z.string().trim().min(1).max(2_000_000),
+    })
+    .optional(),
   nextSigner: z
     .object({
       email: zEmail().max(254),

@@ -1,5 +1,6 @@
 import { EnvelopeType, ReadStatus, SendStatus, WebhookTriggerEvents } from '@prisma/client';
 
+import { ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '@documenso/lib/constants/onboarding';
 import { DOCUMENT_AUDIT_LOG_TYPE } from '@documenso/lib/types/document-audit-logs';
 import type { RequestMetadata } from '@documenso/lib/universal/extract-request-metadata';
 import { createDocumentAuditLogData } from '@documenso/lib/utils/document-audit-logs';
@@ -30,6 +31,7 @@ export const viewedDocument = async ({
         type: EnvelopeType.DOCUMENT,
       },
     },
+    include: { envelope: { select: { externalId: true } } },
   });
 
   if (!recipient) {
@@ -60,15 +62,17 @@ export const viewedDocument = async ({
     return;
   }
 
+  const isOnboarding = ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(recipient.envelope.externalId ?? '');
+
   await prisma.$transaction(async (tx) => {
     await tx.recipient.update({
       where: {
         id: recipient.id,
       },
       data: {
-        // This handles cases where distribution is done manually
-        sendStatus: SendStatus.SENT,
         readStatus: ReadStatus.OPENED,
+        // Onboarding tracks invitation delivery independently of opening a direct link.
+        ...(!isOnboarding && { sendStatus: SendStatus.SENT }),
       },
     });
 

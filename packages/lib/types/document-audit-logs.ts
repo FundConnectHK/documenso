@@ -547,6 +547,7 @@ export const ZDocumentAuditLogEventDocumentViewedSchema = z.object({
 export const ZDocumentAuditLogEventDocumentRecipientCompleteSchema = z.object({
   type: z.literal(DOCUMENT_AUDIT_LOG_TYPE.DOCUMENT_RECIPIENT_COMPLETED),
   data: ZBaseRecipientDataSchema.extend({
+    intentSigningMode: z.literal('email_link').optional(),
     actionAuth: z.preprocess((unknownValue) => {
       if (!unknownValue) {
         return [];
@@ -588,6 +589,8 @@ export const ZDocumentAuditLogEventDocumentRecipientValidated2FAEmailSchema = z.
     recipientEmail: z.string(),
     recipientName: z.string(),
     recipientId: z.number(),
+    verificationMethod: z.literal('email').optional(),
+    signatureVerified: z.literal(true).optional(),
   }),
 });
 

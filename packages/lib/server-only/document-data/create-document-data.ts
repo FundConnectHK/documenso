@@ -14,12 +14,11 @@ export type CreateDocumentDataOptions = {
   initialData?: string;
 };
 
-export const createDocumentData = async ({
-  type,
-  data,
-  initialData,
-}: CreateDocumentDataOptions) => {
-  return await prisma.documentData.create({
+export const createDocumentData = async (
+  { type, data, initialData }: CreateDocumentDataOptions,
+  database: Pick<typeof prisma, 'documentData'> = prisma,
+) => {
+  return await database.documentData.create({
     data: {
       type,
       data,

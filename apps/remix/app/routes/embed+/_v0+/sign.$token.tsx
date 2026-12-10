@@ -1,5 +1,5 @@
 import { RecipientRole } from '@prisma/client';
-import { data } from 'react-router';
+import { data, redirect } from 'react-router';
 import { match } from 'ts-pattern';
 
 import { getOptionalSession } from '@documenso/auth/server/lib/utils/get-session';
@@ -7,6 +7,7 @@ import { EnvelopeRenderProvider } from '@documenso/lib/client-only/providers/env
 import { IS_BILLING_ENABLED } from '@documenso/lib/constants/app';
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
 import { getDocumentAndSenderByToken } from '@documenso/lib/server-only/document/get-document-by-token';
+import { getOnboardingIntentSigningMode } from '@documenso/lib/server-only/document/onboarding-intent-signing';
 import { viewedDocument } from '@documenso/lib/server-only/document/viewed-document';
 import { getEnvelopeForRecipientSigning } from '@documenso/lib/server-only/envelope/get-envelope-for-recipient-signing';
 import { getEnvelopeRequiredAccessData } from '@documenso/lib/server-only/envelope/get-envelope-required-access-data';
@@ -299,6 +300,7 @@ export async function loader(loaderArgs: Route.LoaderArgs) {
       envelope: {
         select: {
           internalVersion: true,
+          externalId: true,
         },
       },
     },
@@ -306,6 +308,10 @@ export async function loader(loaderArgs: Route.LoaderArgs) {
 
   if (!foundRecipient) {
     throw new Response('Not Found', { status: 404 });
+  }
+
+  if (getOnboardingIntentSigningMode(foundRecipient.envelope.externalId) !== null) {
+    throw redirect(`/sign/${token}`);
   }
 
   if (foundRecipient.envelope.internalVersion === 2) {

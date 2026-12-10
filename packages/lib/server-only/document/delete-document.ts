@@ -42,6 +42,7 @@ export type DeleteDocumentOptions = {
   teamId: number;
   requestMetadata: ApiRequestMetadata;
   onlyIfUnsigned?: boolean;
+  onlyIfUnissuedDraft?: boolean;
 };
 
 export const deleteDocument = async ({
@@ -50,6 +51,7 @@ export const deleteDocument = async ({
   teamId,
   requestMetadata,
   onlyIfUnsigned = false,
+  onlyIfUnissuedDraft = false,
 }: DeleteDocumentOptions) => {
   const user = await prisma.user.findUnique({
     where: {
@@ -97,10 +99,19 @@ export const deleteDocument = async ({
     });
   }
 
-  if (onlyIfUnsigned && ((!isUserOwner && !isUserTeamMember) || envelope.teamId !== teamId)) {
+  if (
+    (onlyIfUnsigned || onlyIfUnissuedDraft) &&
+    ((!isUserOwner && !isUserTeamMember) || envelope.teamId !== teamId)
+  ) {
     throw new AppError(AppErrorCode.UNAUTHORIZED, {
       message: 'Not allowed to delete this unsigned document',
     });
+  }
+
+  if (onlyIfUnissuedDraft) {
+    await handleUnsignedDocumentOwnerDelete({ envelope, requestMetadata, onlyIfUnissuedDraft });
+    // An undistributed draft is internal. Do not emit a cancellation event.
+    return envelope;
   }
 
   // Handle hard or soft deleting the actual document if user has permission.
@@ -150,9 +161,11 @@ export const deleteDocument = async ({
 const handleUnsignedDocumentOwnerDelete = async ({
   envelope,
   requestMetadata,
+  onlyIfUnissuedDraft = false,
 }: {
   envelope: Envelope;
   requestMetadata: ApiRequestMetadata;
+  onlyIfUnissuedDraft?: boolean;
 }) => {
   await prisma.$transaction(
     async (tx) => {
@@ -191,6 +204,23 @@ const handleUnsignedDocumentOwnerDelete = async ({
                 field.type === FieldType.FREE_SIGNATURE ||
                 field.type === FieldType.INITIALS)),
         );
+
+      if (
+        onlyIfUnissuedDraft &&
+        (hasSigningEvidence ||
+          current.deletedAt ||
+          current.status !== DocumentStatus.DRAFT ||
+          current.recipients.some(
+            (recipient) =>
+              recipient.sendStatus !== SendStatus.NOT_SENT ||
+              recipient.signingStatus !== SigningStatus.NOT_SIGNED,
+          ))
+      ) {
+        throw new AppError(AppErrorCode.INVALID_REQUEST, {
+          message: 'DOCUMENT_ALREADY_ISSUED',
+          statusCode: 409,
+        });
+      }
 
       if (
         hasSigningEvidence ||

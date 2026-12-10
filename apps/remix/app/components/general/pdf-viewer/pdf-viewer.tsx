@@ -259,7 +259,7 @@ const VirtualizedPageList = ({
     overscan: 5,
   });
 
-  useScrollToPage(contentRef, scrollToItem);
+  useScrollToPage(contentRef, scrollToItem, constraintWidth > 0);
 
   return (
     <div

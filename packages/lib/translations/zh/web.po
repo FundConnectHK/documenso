@@ -861,6 +861,10 @@ msgstr "404 找不到用户"
 msgid "404 Webhook not found"
 msgstr "404 未找到 Webhook"
 
+#: apps/remix/app/routes/_recipient+/_layout.tsx
+msgid "410 Signing invitation unavailable"
+msgstr "410 签署邀请已失效"
+
 #: apps/remix/app/components/dialogs/organisation-create-dialog.tsx
 msgid "5 documents a month"
 msgstr "每月 5 个文档"
@@ -6885,6 +6889,10 @@ msgstr "噢！出错了。"
 msgid "Open menu"
 msgstr "打开菜单"
 
+#: apps/remix/app/routes/_recipient+/_layout.tsx
+msgid "Open Team Onboarding and use the current signing invitation."
+msgstr "请回到团队入驻，使用当前的签署邀请。"
+
 #: apps/remix/app/components/general/stack-avatars-with-tooltip.tsx
 msgid "Opened"
 msgstr "已打开"
@@ -10408,6 +10416,10 @@ msgstr "此会话已过期。请重试。"
 #: packages/ui/primitives/document-flow/add-signers.tsx
 msgid "This signer has already signed the document."
 msgstr "该签署人已签署文档。"
+
+#: apps/remix/app/routes/_recipient+/_layout.tsx
+msgid "This signing invitation is no longer available"
+msgstr "此签署邀请已失效"
 
 #: apps/remix/app/routes/_authenticated+/t.$teamUrl+/settings._index.tsx
 msgid "This team, and any associated data excluding billing invoices will be permanently deleted."

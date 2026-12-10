@@ -90,12 +90,14 @@ RUN npm install -g "turbo@^1.9.3"
 # Build and aggressively clean up to reduce layer size
 # Save node_modules before cleaning up, as it's needed in runner stage
 RUN turbo run build --filter=@documenso/remix... && \
-    npm cache clean --force && \
+    test -s /app/apps/remix/build/server/main.js
+
+RUN npm cache clean --force && \
     rm -rf /tmp/* /var/tmp/* ~/.npm && \
-    find . -type d -name ".turbo" -exec rm -rf {} + 2>/dev/null || true && \
-    find . -name "*.map" -type f -delete 2>/dev/null || true && \
-    find . -name "*.ts" -not -path "*/node_modules/*" -type f -delete 2>/dev/null || true && \
-    find . -name "*.tsx" -not -path "*/node_modules/*" -type f -delete 2>/dev/null || true
+    find . -type d -name ".turbo" -prune -exec rm -rf {} + && \
+    find . -name "*.map" -type f -delete && \
+    find . -name "*.ts" -not -path "*/node_modules/*" -type f -delete && \
+    find . -name "*.tsx" -not -path "*/node_modules/*" -type f -delete
 
 # Compress build artifacts to reduce layer size for transfer
 # This helps avoid large layer upload failures

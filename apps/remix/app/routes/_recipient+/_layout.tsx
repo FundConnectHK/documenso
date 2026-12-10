@@ -1,10 +1,11 @@
+import { msg } from '@lingui/core/macro';
 import { Outlet, isRouteErrorResponse } from 'react-router';
 
 import { useOptionalSession } from '@documenso/lib/client-only/providers/session';
 import { cn } from '@documenso/ui/lib/utils';
 
 import { Header as AuthenticatedHeader } from '~/components/general/app-header';
-import { GenericErrorLayout } from '~/components/general/generic-error-layout';
+import { GenericErrorLayout, defaultErrorCodeMap } from '~/components/general/generic-error-layout';
 
 import type { Route } from './+types/_layout';
 
@@ -43,5 +44,21 @@ export default function RecipientLayout({ matches }: Route.ComponentProps) {
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   const errorCode = isRouteErrorResponse(error) ? error.status : 500;
 
-  return <GenericErrorLayout errorCode={errorCode} secondaryButton={null} primaryButton={null} />;
+  return (
+    <GenericErrorLayout
+      errorCode={errorCode}
+      errorCodeMap={recipientErrorCodeMap}
+      secondaryButton={null}
+      primaryButton={null}
+    />
+  );
 }
+
+const recipientErrorCodeMap = {
+  ...defaultErrorCodeMap,
+  410: {
+    subHeading: msg`410 Signing invitation unavailable`,
+    heading: msg`This signing invitation is no longer available`,
+    message: msg`Open Team Onboarding and use the current signing invitation.`,
+  },
+};

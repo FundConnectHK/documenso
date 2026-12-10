@@ -4,13 +4,21 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { msg } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react/macro';
 import { Trans } from '@lingui/react/macro';
-import { DocumentStatus, EnvelopeType, type Recipient, SigningStatus } from '@prisma/client';
+import {
+  DocumentSigningOrder,
+  DocumentStatus,
+  EnvelopeType,
+  type Recipient,
+  SigningStatus,
+} from '@prisma/client';
 import { useForm } from 'react-hook-form';
 import * as z from 'zod';
 
 import { getRecipientType } from '@documenso/lib/client-only/recipient-type';
+import { FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '@documenso/lib/constants/onboarding';
 import type { TEnvelope } from '@documenso/lib/types/envelope';
 import { recipientAbbreviation } from '@documenso/lib/utils/recipient-formatter';
+import { getFormalOnboardingReminderRecipient } from '@documenso/lib/utils/recipients';
 import { trpc as trpcReact } from '@documenso/trpc/react';
 import { cn } from '@documenso/ui/lib/utils';
 import { Button } from '@documenso/ui/primitives/button';
@@ -37,7 +45,10 @@ import { useToast } from '@documenso/ui/primitives/use-toast';
 import { StackAvatar } from '../general/stack-avatar';
 
 export type EnvelopeRedistributeDialogProps = {
-  envelope: Pick<TEnvelope, 'id' | 'userId' | 'teamId' | 'status' | 'type' | 'documentMeta'> & {
+  envelope: Pick<
+    TEnvelope,
+    'id' | 'userId' | 'teamId' | 'status' | 'type' | 'documentMeta' | 'externalId'
+  > & {
     recipients: Recipient[];
   };
   trigger?: React.ReactNode;
@@ -55,7 +66,18 @@ export const EnvelopeRedistributeDialog = ({
   envelope,
   trigger,
 }: EnvelopeRedistributeDialogProps) => {
-  const recipients = envelope.recipients;
+  const isFormalOnboarding = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(
+    envelope.externalId ?? '',
+  );
+  const formalRecipient =
+    isFormalOnboarding && envelope.documentMeta?.signingOrder === DocumentSigningOrder.SEQUENTIAL
+      ? getFormalOnboardingReminderRecipient(envelope.recipients)
+      : undefined;
+  const recipients = isFormalOnboarding
+    ? formalRecipient
+      ? [formalRecipient]
+      : []
+    : envelope.recipients;
 
   const { toast } = useToast();
   const { t } = useLingui();
@@ -103,7 +125,11 @@ export const EnvelopeRedistributeDialog = ({
     }
   }, [isOpen]);
 
-  if (envelope.status !== DocumentStatus.PENDING || envelope.type !== EnvelopeType.DOCUMENT) {
+  if (
+    envelope.status !== DocumentStatus.PENDING ||
+    envelope.type !== EnvelopeType.DOCUMENT ||
+    (isFormalOnboarding && recipients.length === 0)
+  ) {
     return null;
   }
 

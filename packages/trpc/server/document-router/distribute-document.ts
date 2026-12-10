@@ -1,4 +1,7 @@
+import { ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '@documenso/lib/constants/onboarding';
+import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
 import { updateDocumentMeta } from '@documenso/lib/server-only/document-meta/upsert-document-meta';
+import { getDocumentWithDetailsById } from '@documenso/lib/server-only/document/get-document-with-details-by-id';
 import { sendDocument } from '@documenso/lib/server-only/document/send-document';
 import { mapEnvelopeToDocumentLite } from '@documenso/lib/utils/document';
 
@@ -16,6 +19,17 @@ export const distributeDocumentRoute = authenticatedProcedure
   .mutation(async ({ input, ctx }) => {
     const { teamId } = ctx;
     const { documentId, meta = {} } = input;
+    const inviteOnboardingSigner = ctx.req.headers.get('X-Documenso-Onboarding-Invite') === '1';
+    if (inviteOnboardingSigner) {
+      const document = await getDocumentWithDetailsById({
+        id: { type: 'documentId', id: documentId },
+        userId: ctx.user.id,
+        teamId,
+      });
+      if (!ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(document.externalId ?? '')) {
+        throw new AppError(AppErrorCode.INVALID_REQUEST, { message: 'Not an onboarding document' });
+      }
+    }
 
     ctx.logger.info({
       input: {
@@ -52,6 +66,7 @@ export const distributeDocumentRoute = authenticatedProcedure
         id: documentId,
       },
       teamId,
+      forceOnboardingInvite: inviteOnboardingSigner,
       requestMetadata: ctx.metadata,
     });
 

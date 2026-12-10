@@ -1,7 +1,11 @@
-import { EnvelopeType, Prisma, RecipientRole, SigningStatus } from '@prisma/client';
+import { DocumentStatus, EnvelopeType, Prisma, RecipientRole, SigningStatus } from '@prisma/client';
 
 import { prisma } from '@documenso/prisma';
 
+import {
+  FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN,
+  ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN,
+} from '../../constants/onboarding';
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import { DOCUMENT_AUDIT_LOG_TYPE } from '../../types/document-audit-logs';
 import type { ApiRequestMetadata } from '../../universal/extract-request-metadata';
@@ -55,6 +59,29 @@ export const revokeDocumentSigning = async ({
 
       if (current.teamId !== teamId) {
         throw new AppError(AppErrorCode.UNAUTHORIZED, { message: 'Document team has changed' });
+      }
+
+      const isIntent = ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN.test(current.externalId ?? '');
+      const isFormal = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(current.externalId ?? '');
+      const hasCommittedSignature = current.recipients.some(
+        (recipient) =>
+          recipient.role === RecipientRole.SIGNER &&
+          recipient.signingStatus === SigningStatus.SIGNED,
+      );
+      const hasCompletedFormalSigning =
+        isFormal &&
+        (current.status === DocumentStatus.COMPLETED ||
+          (hasCommittedSignature &&
+            current.recipients.every(
+              (recipient) =>
+                recipient.role === RecipientRole.CC ||
+                recipient.signingStatus === SigningStatus.SIGNED,
+            )));
+
+      // Do not write the revocation marker over a committed final signature.
+      // The sealing worker must still be able to publish the completed PDF.
+      if ((isIntent && hasCommittedSignature) || hasCompletedFormalSigning) {
+        return;
       }
 
       const now = new Date();

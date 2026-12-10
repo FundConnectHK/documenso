@@ -11,7 +11,9 @@ import * as z from 'zod';
 
 import { useSession } from '@documenso/lib/client-only/providers/session';
 import { getRecipientType } from '@documenso/lib/client-only/recipient-type';
+import { FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '@documenso/lib/constants/onboarding';
 import { recipientAbbreviation } from '@documenso/lib/utils/recipient-formatter';
+import { getFormalOnboardingReminderRecipient } from '@documenso/lib/utils/recipients';
 import type { Document } from '@documenso/prisma/types/document-legacy-schema';
 import { trpc as trpcReact } from '@documenso/trpc/react';
 import { cn } from '@documenso/ui/lib/utils';
@@ -43,7 +45,7 @@ import { StackAvatar } from '../general/stack-avatar';
 const FORM_ID = 'resend-email';
 
 export type DocumentResendDialogProps = {
-  document: Pick<Document, 'id' | 'userId' | 'teamId' | 'status'> & {
+  document: Pick<Document, 'id' | 'userId' | 'teamId' | 'status' | 'externalId'> & {
     user: Pick<User, 'id' | 'name' | 'email'>;
     recipients: Recipient[];
     team: Pick<Team, 'id' | 'url'> | null;
@@ -69,11 +71,22 @@ export const DocumentResendDialog = ({ document, recipients }: DocumentResendDia
   const [isOpen, setIsOpen] = useState(false);
   const isOwner = document.userId === user.id;
   const isCurrentTeamDocument = team && document.team?.url === team.url;
+  const isFormalOnboarding = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(
+    document.externalId ?? '',
+  );
+  const formalRecipient = isFormalOnboarding
+    ? getFormalOnboardingReminderRecipient(document.recipients)
+    : undefined;
+  const reminderRecipients = isFormalOnboarding
+    ? formalRecipient
+      ? [formalRecipient]
+      : []
+    : recipients;
 
   const isDisabled =
     (!isOwner && !isCurrentTeamDocument) ||
     document.status !== 'PENDING' ||
-    !recipients.some((r) => r.signingStatus === SigningStatus.NOT_SIGNED);
+    !reminderRecipients.some((r) => r.signingStatus === SigningStatus.NOT_SIGNED);
 
   const { mutateAsync: resendDocument } = trpcReact.document.redistribute.useMutation();
 
@@ -140,7 +153,7 @@ export const DocumentResendDialog = ({ document, recipients }: DocumentResendDia
               name="recipients"
               render={({ field: { value, onChange } }) => (
                 <>
-                  {recipients.map((recipient) => (
+                  {reminderRecipients.map((recipient) => (
                     <FormItem
                       key={recipient.id}
                       className="flex flex-row items-center justify-between gap-x-3"

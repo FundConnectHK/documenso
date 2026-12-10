@@ -1,16 +1,27 @@
 import {
   type DocumentDataType,
   DocumentStatus,
-  type EnvelopeType,
-  type TemplateType,
+  type Envelope,
+  type Prisma,
+  type Recipient,
 } from '@prisma/client';
 import { EnvelopeType as EnvelopeTypeEnum, TemplateType as TemplateTypeEnum } from '@prisma/client';
 import contentDisposition from 'content-disposition';
 import { type Context } from 'hono';
 
-import { getTeamById } from '@documenso/lib/server-only/team/get-team';
+import { getOptionalSession } from '@documenso/auth/server/lib/utils/get-session';
+import { isRecipientAuthorized } from '@documenso/lib/server-only/document/is-recipient-authorized';
+import { getRecipientSignedPdfAccessState } from '@documenso/lib/server-only/document/recipient-signed-pdf-access';
+import { verifyEmbeddingPresignToken } from '@documenso/lib/server-only/embedding-presign/verify-embedding-presign-token';
+import { getEnvelopeWhereInput } from '@documenso/lib/server-only/envelope/get-envelope-by-id';
+import { getTeams } from '@documenso/lib/server-only/team/get-teams';
 import { sha256 } from '@documenso/lib/universal/crypto';
 import { getFileServerSide } from '@documenso/lib/universal/upload/get-file.server';
+import {
+  mapSecondaryIdToDocumentId,
+  mapSecondaryIdToTemplateId,
+} from '@documenso/lib/utils/envelope';
+import { canAccessTeamDocument } from '@documenso/lib/utils/teams';
 import { prisma } from '@documenso/prisma';
 
 import type { HonoEnv } from '../../router';
@@ -64,11 +75,12 @@ export const handleEnvelopeItemFileRequest = async ({
   c.header('ETag', etag);
 
   if (!isDownload) {
-    if (status === DocumentStatus.COMPLETED) {
-      c.header('Cache-Control', 'public, max-age=31536000, immutable');
-    } else {
-      c.header('Cache-Control', 'public, max-age=0, must-revalidate');
-    }
+    c.header(
+      'Cache-Control',
+      status === DocumentStatus.COMPLETED
+        ? 'private, no-store'
+        : 'private, max-age=0, must-revalidate',
+    );
   }
 
   if (isDownload) {
@@ -88,62 +100,136 @@ export const handleEnvelopeItemFileRequest = async ({
   return c.body(file);
 };
 
-type CheckEnvelopeFileAccessOptions = {
-  userId: number;
-  teamId: number;
-  envelopeType: EnvelopeType;
-  templateType: TemplateType;
+export const envelopeFileAccessSelection = {
+  id: true,
+  secondaryId: true,
+  teamId: true,
+  type: true,
+  status: true,
+  templateType: true,
+  visibility: true,
+  deletedAt: true,
+  signingRevokedAt: true,
+  team: { select: { organisationId: true } },
+} satisfies Prisma.EnvelopeSelect;
+
+export const getWorkspaceFileIdentity = async (
+  context: Context<HonoEnv>,
+  presignToken?: string,
+) => {
+  if (presignToken) {
+    const verified = await verifyEmbeddingPresignToken({ token: presignToken }).catch(() => null);
+    return verified
+      ? { userId: verified.userId, teamId: verified.teamId, scope: verified.scope }
+      : null;
+  }
+
+  const { user } = await getOptionalSession(context);
+  return user ? { userId: user.id } : null;
 };
 
-/**
- * Check whether a user has access to an envelope's file.
- *
- * First checks team membership. If that fails and the envelope is an
- * ORGANISATION template (not a document), falls back to checking whether
- * the user belongs to any team in the same organisation.
- */
-export const checkEnvelopeFileAccess = async ({
-  userId,
-  teamId,
-  envelopeType,
-  templateType,
-}: CheckEnvelopeFileAccessOptions): Promise<boolean> => {
-  const team = await getTeamById({ userId, teamId }).catch(() => null);
+type FileAccessEnvelope = Prisma.EnvelopeGetPayload<{ select: typeof envelopeFileAccessSelection }>;
+type WorkspaceFileIdentity = { userId: number; teamId?: number; scope?: string };
 
-  if (team) {
-    return true;
+export const canAccessWorkspaceEnvelopeFile = async (
+  identity: WorkspaceFileIdentity,
+  envelope: FileAccessEnvelope,
+) => {
+  if (envelope.deletedAt || envelope.signingRevokedAt) {
+    return false;
+  }
+
+  const { userId, teamId, scope } = identity;
+
+  if (scope && scope !== `envelopeId:${envelope.id}`) {
+    const legacyScope =
+      envelope.type === EnvelopeTypeEnum.DOCUMENT
+        ? `documentId:${mapSecondaryIdToDocumentId(envelope.secondaryId)}`
+        : `templateId:${mapSecondaryIdToTemplateId(envelope.secondaryId)}`;
+
+    if (scope !== legacyScope) {
+      return false;
+    }
+  }
+
+  if (teamId === undefined || teamId === envelope.teamId) {
+    const access = await getEnvelopeWhereInput({
+      id: { type: 'envelopeId', id: envelope.id },
+      userId,
+      teamId: envelope.teamId,
+      type: envelope.type,
+    }).catch(() => null);
+
+    if (access && (await prisma.envelope.count({ where: access.envelopeWhereInput })) > 0) {
+      return true;
+    }
   }
 
   if (
-    envelopeType === EnvelopeTypeEnum.TEMPLATE &&
-    templateType === TemplateTypeEnum.ORGANISATION
+    envelope.type !== EnvelopeTypeEnum.TEMPLATE ||
+    envelope.templateType !== TemplateTypeEnum.ORGANISATION
   ) {
-    const orgAccess = await prisma.team.findFirst({
-      where: {
-        id: teamId,
-        organisation: {
-          teams: {
-            some: {
-              teamGroups: {
-                some: {
-                  organisationGroup: {
-                    organisationGroupMembers: {
-                      some: {
-                        organisationMember: { userId },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-      select: { id: true },
-    });
-
-    return orgAccess !== null;
+    return false;
   }
 
-  return false;
+  const teams = await getTeams({ userId, teamId });
+
+  return teams.some(
+    (team) =>
+      team.organisationId === envelope.team.organisationId &&
+      canAccessTeamDocument(team.currentTeamRole, envelope.visibility),
+  );
+};
+
+type TokenEnvelope = Pick<
+  Envelope,
+  'type' | 'status' | 'deletedAt' | 'signingRevokedAt' | 'qrToken' | 'authOptions'
+> & {
+  recipients: Pick<
+    Recipient,
+    'token' | 'email' | 'envelopeId' | 'authOptions' | 'documentDeletedAt'
+  >[];
+};
+
+export const canAccessTokenEnvelopePdf = async ({
+  context,
+  envelope,
+  token,
+  requireCompleted = false,
+}: {
+  context: Context<HonoEnv>;
+  envelope: TokenEnvelope;
+  token: string;
+  requireCompleted?: boolean;
+}) => {
+  if (envelope.deletedAt || envelope.signingRevokedAt) {
+    return false;
+  }
+
+  if (token.startsWith('qr_')) {
+    // Certificate QR codes are an explicit share link for an already sealed document.
+    return envelope.qrToken === token && envelope.status === DocumentStatus.COMPLETED;
+  }
+
+  const recipient = envelope.recipients.find((candidate) => candidate.token === token);
+
+  if (!recipient || recipient.documentDeletedAt) {
+    return false;
+  }
+
+  if (
+    (requireCompleted || envelope.status === DocumentStatus.COMPLETED) &&
+    getRecipientSignedPdfAccessState(envelope, recipient) !== 'downloadable'
+  ) {
+    return false;
+  }
+
+  const { user } = await getOptionalSession(context);
+
+  return await isRecipientAuthorized({
+    type: 'ACCESS',
+    documentAuthOptions: envelope.authOptions,
+    recipient,
+    userId: user?.id,
+  });
 };

@@ -49,6 +49,7 @@ export const EnvelopeSignerCompleteDialog = () => {
 
   const {
     isDirectTemplate,
+    isOnboardingIntent,
     envelope,
     setShowPendingFieldTooltip,
     recipientFieldsRemaining,
@@ -136,10 +137,20 @@ export const EnvelopeSignerCompleteDialog = () => {
     accessAuthOptions?: TRecipientAccessAuth,
   ) => {
     try {
+      const signatureField = isOnboardingIntent
+        ? recipient.fields.find(({ type, inserted }) => type === FieldType.SIGNATURE && inserted)
+        : undefined;
+      const signatureValue =
+        signatureField?.signature?.signatureImageAsBase64 ??
+        signatureField?.signature?.typedSignature;
+
       await completeDocument({
         token: recipient.token,
         documentId: mapSecondaryIdToDocumentId(envelope.secondaryId),
         accessAuthOptions,
+        ...(signatureField && signatureValue
+          ? { intentSignature: { fieldId: signatureField.id, value: signatureValue } }
+          : {}),
         ...(nextSigner?.email && nextSigner?.name ? { nextSigner } : {}),
       });
 
@@ -306,7 +317,7 @@ export const EnvelopeSignerCompleteDialog = () => {
         }
         buttonSize="sm"
         position="center"
-        forceCompleteButton={isRichTextSigningMode}
+        forceCompleteButton={isRichTextSigningMode && !isOnboardingIntent}
         onIncompleteFieldsError={() => setShowIncompleteFieldsModal(true)}
       />
 

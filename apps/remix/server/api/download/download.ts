@@ -23,11 +23,13 @@ export const downloadRoute = new Hono<HonoEnv>()
   .get(
     '/envelope/item/:envelopeItemId/download',
     sValidator('param', ZDownloadEnvelopeItemRequestParamsSchema),
+    sValidator('query', ZDownloadEnvelopeItemRequestParamsSchema.pick({ version: true })),
     async (c) => {
       const logger = c.get('logger');
 
       try {
-        const { envelopeItemId, version } = c.req.valid('param');
+        const { envelopeItemId } = c.req.valid('param');
+        const { version } = c.req.valid('query');
         const authorizationHeader = c.req.header('authorization');
 
         // Support for both "Authorization: Bearer api_xxx" and "Authorization: api_xxx"
@@ -108,11 +110,13 @@ export const downloadRoute = new Hono<HonoEnv>()
   .get(
     '/document/:documentId/download',
     sValidator('param', ZDownloadDocumentRequestParamsSchema),
+    sValidator('query', ZDownloadDocumentRequestParamsSchema.pick({ version: true })),
     async (c) => {
       const logger = c.get('logger');
 
       try {
-        const { documentId, version } = c.req.valid('param');
+        const { documentId } = c.req.valid('param');
+        const { version } = c.req.valid('query');
         const authorizationHeader = c.req.header('authorization');
 
         // Support for both "Authorization: Bearer api_xxx" and "Authorization: api_xxx"

@@ -2,11 +2,13 @@ import { createElement } from 'react';
 
 import { msg } from '@lingui/core/macro';
 import {
+  DocumentSigningOrder,
   DocumentStatus,
   EnvelopeType,
   OrganisationType,
   Prisma,
   RecipientRole,
+  SendStatus,
   SigningStatus,
   WebhookTriggerEvents,
 } from '@prisma/client';
@@ -27,14 +29,20 @@ import { prisma } from '@documenso/prisma';
 
 import { getI18nInstance } from '../../client-only/providers/i18n-server';
 import { NEXT_PUBLIC_WEBAPP_URL } from '../../constants/app';
+import { FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '../../constants/onboarding';
+import { AppError, AppErrorCode } from '../../errors/app-error';
+import { jobs } from '../../jobs/client';
 import { extractDerivedDocumentEmailSettings } from '../../types/document-email';
 import {
   ZWebhookDocumentSchema,
   mapEnvelopeToWebhookDocumentPayload,
 } from '../../types/webhook-payload';
 import { isDocumentCompleted } from '../../utils/document';
-import type { EnvelopeIdOptions } from '../../utils/envelope';
-import { isRecipientEmailValidForSending } from '../../utils/recipients';
+import { type EnvelopeIdOptions, mapSecondaryIdToDocumentId } from '../../utils/envelope';
+import {
+  getFormalOnboardingReminderRecipient,
+  isRecipientEmailValidForSending,
+} from '../../utils/recipients';
 import { renderEmailWithI18N } from '../../utils/render-email-with-i18n';
 import { getEmailContext } from '../email/get-email-context';
 import { getEnvelopeWhereInput } from '../envelope/get-envelope-by-id';
@@ -106,20 +114,30 @@ export const resendDocument = async ({
     throw new Error('Can not send completed document');
   }
 
-  const recipientsToRemind = await prisma.$transaction(
+  const { recipientsToRemind, queuedInvitation } = await prisma.$transaction(
     async (tx) => {
       const current = await lockDocumentForSending({ tx, envelopeId: envelope.id, teamId });
       const currentMeta = await tx.documentMeta.findUniqueOrThrow({
         where: { id: current.documentMetaId },
       });
-      const remaining = await tx.recipient.findMany({
-        where: {
-          envelopeId: current.id,
-          id: { in: recipients },
-          signingStatus: SigningStatus.NOT_SIGNED,
-          role: { not: RecipientRole.CC },
-        },
-      });
+      const isFormalOnboarding = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(
+        current.externalId ?? '',
+      );
+      const remaining = isFormalOnboarding
+        ? await getFormalOnboardingReminderRecipients({
+            tx,
+            envelopeId: current.id,
+            signingOrder: currentMeta.signingOrder,
+            requestedIds: recipients,
+          })
+        : await tx.recipient.findMany({
+            where: {
+              envelopeId: current.id,
+              id: { in: recipients },
+              signingStatus: SigningStatus.NOT_SIGNED,
+              role: { not: RecipientRole.CC },
+            },
+          });
       const expiresAt = resolveExpiresAt(currentMeta.envelopeExpirationPeriod ?? null);
 
       if (expiresAt && remaining.length > 0) {
@@ -129,10 +147,31 @@ export const resendDocument = async ({
         });
       }
 
-      return remaining;
+      // An unconfirmed first delivery must share the invitation worker's
+      // recipient lock and SendStatus, including when retried from this UI.
+      const next = isFormalOnboarding ? remaining[0] : undefined;
+      const queuedInvitation =
+        next?.sendStatus === SendStatus.NOT_SENT
+          ? { documentId: mapSecondaryIdToDocumentId(current.secondaryId), recipientId: next.id }
+          : null;
+
+      return { recipientsToRemind: remaining, queuedInvitation };
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 15000 },
   );
+
+  if (queuedInvitation) {
+    await jobs.triggerJob({
+      name: 'send.signing.requested.email',
+      payload: {
+        userId,
+        ...queuedInvitation,
+        forceOnboardingInvite: true,
+        requestMetadata: requestMetadata.requestMetadata,
+      },
+    });
+    return envelope;
+  }
 
   const isRecipientSigningRequestEmailEnabled = extractDerivedDocumentEmailSettings(
     envelope.documentMeta,
@@ -272,4 +311,38 @@ export const resendDocument = async ({
   });
 
   return envelope;
+};
+
+const getFormalOnboardingReminderRecipients = async ({
+  tx,
+  envelopeId,
+  signingOrder,
+  requestedIds,
+}: {
+  tx: Prisma.TransactionClient;
+  envelopeId: string;
+  signingOrder: DocumentSigningOrder;
+  requestedIds: number[];
+}) => {
+  // Determine the current signer from all recipients under the envelope lock.
+  // Looking only at the requested IDs could skip Party B and notify Party A early.
+  const signers = await tx.recipient.findMany({
+    where: {
+      envelopeId,
+      role: RecipientRole.SIGNER,
+    },
+  });
+  const next = getFormalOnboardingReminderRecipient(signers);
+
+  if (
+    signingOrder !== DocumentSigningOrder.SEQUENTIAL ||
+    !next ||
+    !requestedIds.includes(next.id)
+  ) {
+    throw new AppError(AppErrorCode.INVALID_REQUEST, {
+      message: 'Only the current signing recipient can receive a formal onboarding reminder',
+    });
+  }
+
+  return [next];
 };

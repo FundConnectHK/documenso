@@ -29,6 +29,20 @@ export const request2FAEmailRateLimit = createRateLimit({
   window: '15m',
 });
 
+export const verifyOnboardingIntentEmailRateLimit = createRateLimit({
+  action: 'document.verify-onboarding-intent-email',
+  max: 8,
+  window: '5m',
+  failClosed: true,
+});
+
+export const retryOnboardingIntentSealRateLimit = createRateLimit({
+  action: 'document.retry-onboarding-intent-seal',
+  max: 1,
+  window: '1m',
+  failClosed: true,
+});
+
 // ---- Auth (Tier 2 - Unauthenticated) ----
 
 export const loginRateLimit = createRateLimit({

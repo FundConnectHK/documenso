@@ -1,9 +1,12 @@
-import { DocumentStatus, FieldType, RecipientRole, SigningStatus } from '@prisma/client';
+import { DocumentStatus, FieldType, type Prisma, RecipientRole, SigningStatus } from '@prisma/client';
 import { match } from 'ts-pattern';
 
+import { FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '@documenso/lib/constants/onboarding';
 import { isBase64Image } from '@documenso/lib/constants/signatures';
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
+import { assertOnboardingIntentFieldsRequireCompletion } from '@documenso/lib/server-only/document/onboarding-intent-signing';
 import { validateFieldAuth } from '@documenso/lib/server-only/document/validate-field-auth';
+import { withLockedSigningSession } from '@documenso/lib/server-only/document/with-locked-signing-session';
 import { DOCUMENT_AUDIT_LOG_TYPE } from '@documenso/lib/types/document-audit-logs';
 import { createDocumentAuditLogData } from '@documenso/lib/utils/document-audit-logs';
 import { extractFieldInsertionValues } from '@documenso/lib/utils/envelope-signing';
@@ -77,6 +80,8 @@ export const signEnvelopeFieldRoute = procedure
     const { envelope } = field;
     const { documentMeta } = envelope;
 
+    assertOnboardingIntentFieldsRequireCompletion(envelope);
+
     if (envelope.internalVersion !== 2) {
       throw new AppError(AppErrorCode.NOT_FOUND, {
         message: `Envelope ${envelope.id} is not a version 2 envelope`,
@@ -132,10 +137,23 @@ export const signEnvelopeFieldRoute = procedure
     }
 
     const insertionValues = extractFieldInsertionValues({ fieldValue, field, documentMeta });
+    const isFormalOnboarding = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(
+      envelope.externalId ?? '',
+    );
+    const writeField = async <T>(execute: (tx: Prisma.TransactionClient) => Promise<T>) => {
+      if (isFormalOnboarding) {
+        return await withLockedSigningSession(
+          { envelopeId: envelope.id, recipientId: recipient.id, fieldRecipientId: field.recipient.id, token },
+          execute,
+        );
+      }
+
+      return await prisma.$transaction(execute);
+    };
 
     // Early return for uninserting fields.
     if (!insertionValues.inserted) {
-      return await prisma.$transaction(async (tx) => {
+      return await writeField(async (tx) => {
         const updatedField = await tx.field.update({
           where: {
             id: field.id,
@@ -204,7 +222,7 @@ export const signEnvelopeFieldRoute = procedure
       }
     }
 
-    return await prisma.$transaction(async (tx) => {
+    return await writeField(async (tx) => {
       const updatedField = await tx.field.update({
         where: {
           id: field.id,

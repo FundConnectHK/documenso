@@ -1,5 +1,11 @@
 import { Trans } from '@lingui/react/macro';
-import { DocumentSigningOrder, DocumentStatus, RecipientRole, SigningStatus } from '@prisma/client';
+import {
+  DocumentSigningOrder,
+  DocumentStatus,
+  FieldType,
+  RecipientRole,
+  SigningStatus,
+} from '@prisma/client';
 import { Clock8 } from 'lucide-react';
 import { redirect } from 'react-router';
 import { getOptionalLoaderContext } from 'server/utils/get-loader-session';
@@ -11,6 +17,10 @@ import { EnvelopeRenderProvider } from '@documenso/lib/client-only/providers/env
 import { useOptionalSession } from '@documenso/lib/client-only/providers/session';
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
 import { getDocumentAndSenderByToken } from '@documenso/lib/server-only/document/get-document-by-token';
+import {
+  getOnboardingIntentSigningMode,
+  hasOnboardingIntentSigningAccess,
+} from '@documenso/lib/server-only/document/onboarding-intent-signing';
 import { viewedDocument } from '@documenso/lib/server-only/document/viewed-document';
 import { getEnvelopeForRecipientSigning } from '@documenso/lib/server-only/envelope/get-envelope-for-recipient-signing';
 import { getEnvelopeRequiredAccessData } from '@documenso/lib/server-only/envelope/get-envelope-required-access-data';
@@ -25,6 +35,7 @@ import { getTeamSettings } from '@documenso/lib/server-only/team/get-team-settin
 import { getUserByEmail } from '@documenso/lib/server-only/user/get-user-by-email';
 import { DocumentAccessAuth } from '@documenso/lib/types/document-auth';
 import { extractDocumentAuthMethods } from '@documenso/lib/utils/document-auth';
+import { isRecipientExpired } from '@documenso/lib/utils/recipients';
 import { prisma } from '@documenso/prisma';
 import { SigningCard3D } from '@documenso/ui/components/signing-card';
 
@@ -37,6 +48,8 @@ import { EnvelopeSigningProvider } from '~/components/general/document-signing/e
 import { superLoaderJson, useSuperLoaderData } from '~/utils/super-json-loader';
 
 import type { Route } from './+types/_index';
+
+type IntentSigningMode = ReturnType<typeof getOnboardingIntentSigningMode>;
 
 // Preload critical resources for faster page load
 export const links: Route.LinksFunction = () => [
@@ -51,7 +64,15 @@ export const links: Route.LinksFunction = () => [
   },
 ];
 
-const handleV1Loader = async ({ params, request }: Route.LoaderArgs) => {
+const clearDraftSignature = <T extends { type: FieldType }>(field: T) =>
+  field.type === FieldType.SIGNATURE
+    ? { ...field, inserted: false, customText: '', signature: null }
+    : field;
+
+const handleV1Loader = async (
+  { params, request }: Route.LoaderArgs,
+  isOnboardingIntent: boolean,
+) => {
   const { requestMetadata } = getOptionalLoaderContext();
 
   const { user } = await getOptionalSession(request);
@@ -62,7 +83,7 @@ const handleV1Loader = async ({ params, request }: Route.LoaderArgs) => {
     throw new Response('Not Found', { status: 404 });
   }
 
-  const [document, recipient, fields, completedFields] = await Promise.all([
+  const [document, recipient, storedFields, completedFields] = await Promise.all([
     getDocumentAndSenderByToken({
       token,
       userId: user?.id,
@@ -81,8 +102,6 @@ const handleV1Loader = async ({ params, request }: Route.LoaderArgs) => {
   ) {
     throw new Response('Not Found', { status: 404 });
   }
-
-  const recipientWithFields = { ...recipient, fields };
 
   const isRecipientsTurn = await getIsRecipientsTurnToSign({ token });
 
@@ -159,7 +178,11 @@ const handleV1Loader = async ({ params, request }: Route.LoaderArgs) => {
     throw redirect(documentMeta?.redirectUrl || `/sign/${token}/complete`);
   }
 
-  const [recipientSignature] = await getRecipientSignatures({ recipientId: recipient.id });
+  const fields = isOnboardingIntent ? storedFields.map(clearDraftSignature) : storedFields;
+  const recipientWithFields = { ...recipient, fields };
+  const [recipientSignature] = isOnboardingIntent
+    ? []
+    : await getRecipientSignatures({ recipientId: recipient.id });
 
   const settings = await getTeamSettings({ teamId: document.teamId });
 
@@ -177,7 +200,10 @@ const handleV1Loader = async ({ params, request }: Route.LoaderArgs) => {
   } as const;
 };
 
-const handleV2Loader = async ({ params, request }: Route.LoaderArgs) => {
+const handleV2Loader = async (
+  { params, request }: Route.LoaderArgs,
+  isOnboardingIntent: boolean,
+) => {
   const { token } = params;
 
   const { requestMetadata } = getOptionalLoaderContext();
@@ -261,13 +287,26 @@ const handleV2Loader = async ({ params, request }: Route.LoaderArgs) => {
 
   return {
     isDocumentAccessValid: true,
-    envelopeForSigning,
+    envelopeForSigning: isOnboardingIntent
+      ? {
+          ...envelopeForSigning,
+          envelope: {
+            ...envelope,
+            recipients: envelope.recipients.map((item) =>
+              item.id === recipient.id
+                ? { ...item, fields: item.fields.map(clearDraftSignature) }
+                : item,
+            ),
+          },
+          recipient: { ...recipient, fields: recipient.fields.map(clearDraftSignature) },
+          recipientSignature: null,
+        }
+      : envelopeForSigning,
   } as const;
 };
 
 export async function loader(loaderArgs: Route.LoaderArgs) {
   const { token } = loaderArgs.params;
-  const { request } = loaderArgs;
 
   if (!token) {
     throw new Response('Not Found', { status: 404 });
@@ -279,9 +318,20 @@ export async function loader(loaderArgs: Route.LoaderArgs) {
       token,
     },
     select: {
+      authOptions: true,
+      documentDeletedAt: true,
+      email: true,
+      expiresAt: true,
+      role: true,
+      signingStatus: true,
       envelope: {
         select: {
           internalVersion: true,
+          externalId: true,
+          authOptions: true,
+          deletedAt: true,
+          signingRevokedAt: true,
+          status: true,
         },
       },
     },
@@ -291,34 +341,58 @@ export async function loader(loaderArgs: Route.LoaderArgs) {
     throw new Response('Not Found', { status: 404 });
   }
 
+  const intentSigningMode = getOnboardingIntentSigningMode(foundRecipient.envelope.externalId);
+  const isOnboardingIntent = intentSigningMode !== null;
+
+  if (
+    isOnboardingIntent &&
+    foundRecipient.signingStatus === SigningStatus.NOT_SIGNED &&
+    (foundRecipient.envelope.status !== DocumentStatus.PENDING ||
+      foundRecipient.envelope.signingRevokedAt ||
+      foundRecipient.envelope.deletedAt ||
+      foundRecipient.documentDeletedAt ||
+      isRecipientExpired(foundRecipient) ||
+      !hasOnboardingIntentSigningAccess(foundRecipient.envelope, foundRecipient))
+  ) {
+    throw new Response('This signing invitation is no longer available', { status: 410 });
+  }
+
   if (foundRecipient.envelope.internalVersion === 2) {
-    const payloadV2 = await handleV2Loader(loaderArgs);
+    const payloadV2 = await handleV2Loader(loaderArgs, isOnboardingIntent);
 
     return superLoaderJson({
       version: 2,
       payload: payloadV2,
+      intentSigningMode,
     } as const);
   }
 
-  const payloadV1 = await handleV1Loader(loaderArgs);
+  const payloadV1 = await handleV1Loader(loaderArgs, isOnboardingIntent);
 
   return superLoaderJson({
     version: 1,
     payload: payloadV1,
+    intentSigningMode,
   } as const);
 }
 
 export default function SigningPage() {
-  const data = useSuperLoaderData<typeof loader>();
+  const { version, payload, intentSigningMode } = useSuperLoaderData<typeof loader>();
 
-  if (data.version === 2) {
-    return <SigningPageV2 data={data.payload} />;
+  if (version === 2) {
+    return <SigningPageV2 data={payload} intentSigningMode={intentSigningMode} />;
   }
 
-  return <SigningPageV1 data={data.payload} />;
+  return <SigningPageV1 data={payload} intentSigningMode={intentSigningMode} />;
 }
 
-const SigningPageV1 = ({ data }: { data: Awaited<ReturnType<typeof handleV1Loader>> }) => {
+const SigningPageV1 = ({
+  data,
+  intentSigningMode,
+}: {
+  data: Awaited<ReturnType<typeof handleV1Loader>>;
+  intentSigningMode: IntentSigningMode;
+}) => {
   const { sessionData } = useOptionalSession();
 
   const user = sessionData?.user;
@@ -378,6 +452,7 @@ const SigningPageV1 = ({ data }: { data: Awaited<ReturnType<typeof handleV1Loade
 
   return (
     <DocumentSigningProvider
+      key={recipient.token}
       email={recipient.email}
       fullName={user?.email === recipient.email ? user?.name : recipient.name}
       signature={user?.email === recipient.email ? user?.signature : undefined}
@@ -388,6 +463,7 @@ const SigningPageV1 = ({ data }: { data: Awaited<ReturnType<typeof handleV1Loade
       <DocumentSigningAuthProvider
         documentAuthOptions={document.authOptions}
         recipient={recipient}
+        requireEmailVerification={intentSigningMode === 'email_otp'}
         user={user}
       >
         <div className="mb-8 mt-8 px-4 md:mb-12 md:mt-12 md:px-8">
@@ -399,6 +475,7 @@ const SigningPageV1 = ({ data }: { data: Awaited<ReturnType<typeof handleV1Loade
             isRecipientsTurn={isRecipientsTurn}
             allRecipients={allRecipients}
             includeSenderDetails={includeSenderDetails}
+            isOnboardingIntent={intentSigningMode !== null}
           />
         </div>
       </DocumentSigningAuthProvider>
@@ -406,7 +483,13 @@ const SigningPageV1 = ({ data }: { data: Awaited<ReturnType<typeof handleV1Loade
   );
 };
 
-const SigningPageV2 = ({ data }: { data: Awaited<ReturnType<typeof handleV2Loader>> }) => {
+const SigningPageV2 = ({
+  data,
+  intentSigningMode,
+}: {
+  data: Awaited<ReturnType<typeof handleV2Loader>>;
+  intentSigningMode: IntentSigningMode;
+}) => {
   const { sessionData } = useOptionalSession();
   const user = sessionData?.user;
 
@@ -455,14 +538,17 @@ const SigningPageV2 = ({ data }: { data: Awaited<ReturnType<typeof handleV2Loade
 
   return (
     <EnvelopeSigningProvider
+      key={recipient.token}
       envelopeData={data.envelopeForSigning}
       email={recipient.email}
       fullName={user?.email === recipient.email ? user?.name : recipient.name}
       signature={user?.email === recipient.email ? user?.signature : undefined}
+      isOnboardingIntent={intentSigningMode !== null}
     >
       <DocumentSigningAuthProvider
         documentAuthOptions={envelope.authOptions}
         recipient={recipient}
+        requireEmailVerification={intentSigningMode === 'email_otp'}
         user={user}
       >
         <EnvelopeRenderProvider envelope={envelope} token={recipient.token}>

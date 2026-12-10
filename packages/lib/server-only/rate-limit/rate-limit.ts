@@ -10,6 +10,7 @@ type RateLimitConfig = {
   max: number;
   globalMax?: number;
   window: WindowStr;
+  failClosed?: boolean;
 };
 
 type CheckParams = {
@@ -176,18 +177,18 @@ export const createRateLimit = (config: RateLimitConfig) => {
           reset,
         };
       } catch (error) {
-        // Fail-open: if the rate limit DB query fails, allow the request through.
         logger.error({
-          msg: 'Rate limit check failed, failing open',
+          msg: 'Rate limit check failed',
           action: config.action,
+          failClosed: config.failClosed === true,
           error,
         });
 
         const limit = params.identifier ? config.max : ipLimit;
 
         return {
-          isLimited: false,
-          remaining: limit,
+          isLimited: config.failClosed === true,
+          remaining: config.failClosed ? 0 : limit,
           limit,
           reset,
         };

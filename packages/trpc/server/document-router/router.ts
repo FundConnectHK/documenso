@@ -7,6 +7,7 @@ import { updateAttachmentRoute } from './attachment/update-attachment';
 import { createDocumentRoute } from './create-document';
 import { createDocumentTemporaryRoute } from './create-document-temporary';
 import { deleteDocumentRoute } from './delete-document';
+import { deleteUnissuedDraftRoute } from './delete-unissued-draft';
 import { deleteUnsignedDocumentRoute } from './delete-unsigned-document';
 import { distributeDocumentRoute } from './distribute-document';
 import { downloadDocumentRoute } from './download-document';
@@ -22,7 +23,9 @@ import { getDocumentRoute } from './get-document';
 import { getDocumentByTokenRoute } from './get-document-by-token';
 import { getDocumentsByIdsRoute } from './get-documents-by-ids';
 import { getInboxCountRoute } from './get-inbox-count';
+import { getOnboardingDraftByExternalIdRoute } from './get-onboarding-draft-by-external-id';
 import { redistributeDocumentRoute } from './redistribute-document';
+import { retryOnboardingIntentSealRoute } from './retry-onboarding-intent-seal';
 import { revokeDocumentSigningRoute } from './revoke-document-signing';
 import { searchDocumentRoute } from './search-document';
 import { shareDocumentRoute } from './share-document';
@@ -30,11 +33,14 @@ import { updateDocumentRoute } from './update-document';
 
 export const documentRouter = router({
   get: getDocumentRoute,
+  getOnboardingDraftByExternalId: getOnboardingDraftByExternalIdRoute,
+  retryOnboardingIntentSeal: retryOnboardingIntentSealRoute,
   getMany: getDocumentsByIdsRoute,
   find: findDocumentsRoute,
   create: createDocumentRoute,
   update: updateDocumentRoute,
   delete: deleteDocumentRoute,
+  deleteUnissuedDraft: deleteUnissuedDraftRoute,
   deleteUnsigned: deleteUnsignedDocumentRoute,
   revokeSigning: revokeDocumentSigningRoute,
   duplicate: duplicateDocumentRoute,

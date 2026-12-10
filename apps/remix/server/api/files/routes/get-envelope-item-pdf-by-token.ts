@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { prisma } from '@documenso/prisma';
 
 import type { HonoEnv } from '../../../router';
+import { canAccessTokenEnvelopePdf } from '../files.helpers';
 import { handleEnvelopeItemPdfRequest } from './get-envelope-item-pdf';
 
 const route = new Hono<HonoEnv>();
@@ -62,10 +63,14 @@ route.get(
       where: envelopeItemWhereQuery,
       include: {
         documentData: true,
+        envelope: { include: { recipients: { where: { token } } } },
       },
     });
 
-    if (!envelopeItem) {
+    if (
+      !envelopeItem ||
+      !(await canAccessTokenEnvelopePdf({ context: c, envelope: envelopeItem.envelope, token }))
+    ) {
       return c.json({ error: 'Not found' }, 404);
     }
 
@@ -73,7 +78,6 @@ route.get(
       c,
       envelopeItem,
       version,
-      cacheStrategy: 'private',
     });
   },
 );
