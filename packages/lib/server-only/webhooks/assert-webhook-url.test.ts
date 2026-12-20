@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { AppError, AppErrorCode } from '../../errors/app-error';
-import { assertNotPrivateUrl } from './assert-webhook-url';
+import { assertNotPrivateUrl, resolveWebhookDestination } from './assert-webhook-url';
 
 const fakeLookup = (addresses: Array<{ address: string; family: number }>) => {
   return vi.fn().mockResolvedValue(addresses);
@@ -12,6 +12,24 @@ const fakeLookupSingle = (address: string, family: number) => {
 };
 
 describe('assertNotPrivateUrl', () => {
+  it('passes only the approved addresses to the socket lookup', async () => {
+    const addresses = [
+      { address: '93.184.216.34', family: 4 },
+      { address: '2606:4700:4700::1111', family: 6 },
+    ];
+    const { pinnedLookup } = await resolveWebhookDestination('https://customer.example', async () => addresses);
+    pinnedLookup('customer.example', { all: true }, (err, result) => {
+      expect(err).toBeNull();
+      expect(result).toEqual(addresses);
+    });
+    pinnedLookup('customer.example', { family: 6 }, (err, result, family) => {
+      expect(err).toBeNull();
+      expect(result).toBe(addresses[1].address);
+      expect(family).toBe(6);
+    });
+    pinnedLookup('other.example', {}, (err) => expect(err).toBeInstanceOf(AppError));
+  });
+
   describe('static URL checks', () => {
     it('should throw for localhost URLs', async () => {
       await expect(assertNotPrivateUrl('http://localhost:3000')).rejects.toThrow(AppError);
@@ -35,6 +53,27 @@ describe('assertNotPrivateUrl', () => {
         expect((err as AppError).code).toBe(AppErrorCode.WEBHOOK_INVALID_REQUEST);
       }
     });
+  });
+
+  it.each(['http://10.0.2.3', 'http://100.64.0.1', 'http://[fd00::1]', 'http://[::ffff:a00:1]', 'file:///tmp/test'])(
+    'rejects protected destinations before delivery: %s',
+    async (url) => {
+      await expect(assertNotPrivateUrl(url)).rejects.toThrow(AppError);
+    },
+  );
+
+  it('rejects aliases for the public interface of a protected service', async () => {
+    vi.stubEnv('NEXT_PRIVATE_WEBHOOK_DENIED_HOSTS', 'reserved.example,93.184.216.34');
+    try {
+      await expect(assertNotPrivateUrl('https://reserved.example')).rejects.toThrow(AppError);
+      await expect(
+        assertNotPrivateUrl('https://customer.example', {
+          lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+        }),
+      ).rejects.toThrow(AppError);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   describe('DNS resolution checks', () => {
@@ -88,10 +127,10 @@ describe('assertNotPrivateUrl', () => {
   });
 
   describe('DNS failure handling', () => {
-    it('should silently allow when DNS lookup throws', async () => {
+    it('should reject when DNS lookup throws', async () => {
       const lookup = vi.fn().mockRejectedValue(new Error('ENOTFOUND'));
 
-      await expect(assertNotPrivateUrl('https://nonexistent.example.com', { lookup })).resolves.toBeUndefined();
+      await expect(assertNotPrivateUrl('https://nonexistent.example.com', { lookup })).rejects.toThrow(AppError);
     });
 
     it('should re-throw AppError even within the catch block', async () => {
@@ -100,12 +139,10 @@ describe('assertNotPrivateUrl', () => {
       await expect(assertNotPrivateUrl('https://evil.example.com', { lookup })).rejects.toThrow(AppError);
     });
 
-    it('should silently allow when DNS lookup times out (returns null)', async () => {
+    it('should reject when DNS lookup times out', async () => {
       const lookup = vi.fn().mockReturnValue(new Promise(() => {}));
 
-      // withTimeout races the lookup against a 250ms timer and returns null
-      // if the lookup doesn't settle in time, so the function returns early.
-      await expect(assertNotPrivateUrl('https://slow.example.com', { lookup })).resolves.toBeUndefined();
+      await expect(assertNotPrivateUrl('https://slow.example.com', { lookup })).rejects.toThrow(AppError);
     }, 10_000);
   });
 });

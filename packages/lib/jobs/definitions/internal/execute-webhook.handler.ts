@@ -15,6 +15,10 @@ export const run = async ({ payload, io: _io }: { payload: TExecuteWebhookJobDef
     },
   });
 
+  if (!webhook.enabled) {
+    return;
+  }
+
   const { webhookUrl: url, secret } = webhook;
 
   const payloadData = {

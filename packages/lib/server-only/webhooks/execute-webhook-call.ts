@@ -1,7 +1,8 @@
 import type { Prisma } from '@prisma/client';
 
-import { fetchWithTimeout } from '../../utils/timeout';
-import { assertNotPrivateUrl } from './assert-webhook-url';
+import { Agent, fetch } from 'undici';
+
+import { resolveWebhookDestination } from './assert-webhook-url';
 
 const WEBHOOK_TIMEOUT_MS = 10_000;
 
@@ -27,14 +28,17 @@ export const executeWebhookCall = async (options: {
 }): Promise<WebhookCallResult> => {
   const { url, body, secret } = options;
 
+  let dispatcher: Agent | undefined;
   try {
-    await assertNotPrivateUrl(url);
+    const destination = await resolveWebhookDestination(url);
+    dispatcher = new Agent({ connect: { lookup: destination.pinnedLookup, autoSelectFamily: true } });
 
-    const response = await fetchWithTimeout(url, {
+    const response = await fetch(destination.url, {
+      dispatcher,
       method: 'POST',
       body: JSON.stringify(body),
       redirect: 'manual',
-      timeoutMs: WEBHOOK_TIMEOUT_MS,
+      signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         'X-Documenso-Secret': secret ?? '',
@@ -56,5 +60,7 @@ export const executeWebhookCall = async (options: {
       responseBody: err instanceof Error ? err.message : 'Unknown error',
       responseHeaders: {},
     };
+  } finally {
+    await dispatcher?.destroy();
   }
 };

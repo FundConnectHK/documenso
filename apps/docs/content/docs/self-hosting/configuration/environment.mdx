@@ -88,18 +88,7 @@ Callback URL: `https://<your-domain>/api/auth/callback/microsoft`
 
 ### Webhooks
 
-| Variable                                | Default | Description                                                              |
-| --------------------------------------- | ------- | ------------------------------------------------------------------------ |
-| `NEXT_PRIVATE_WEBHOOK_SSRF_BYPASS_HOSTS` | -       | Comma-separated hostnames or IPs allowed to resolve to private addresses |
-
-Before delivering a webhook, Documenso checks whether the target resolves to a
-private or loopback address and blocks it if so. This check is best-effort and
-fails open. Use `NEXT_PRIVATE_WEBHOOK_SSRF_BYPASS_HOSTS` to allow specific
-internal hosts, for example when delivering to a service on your own network:
-
-```bash
-NEXT_PRIVATE_WEBHOOK_SSRF_BYPASS_HOSTS="hooks.internal.example,10.0.0.5"
-```
+Webhook delivery requires a public HTTP or HTTPS destination. DNS failure or a protected address blocks delivery. Redirects are not followed. Use `NEXT_PRIVATE_WEBHOOK_DENIED_HOSTS` to reserve additional hostnames or public IP addresses (comma-separated).
 
 ---
 

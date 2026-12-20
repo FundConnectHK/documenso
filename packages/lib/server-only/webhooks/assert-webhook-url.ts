@@ -1,137 +1,112 @@
 import { lookup } from 'node:dns/promises';
-import { z } from 'zod';
+import { BlockList, isIP } from 'node:net';
+import type { LookupFunction } from 'node:net';
 
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import { withTimeout } from '../../utils/timeout';
-import { isPrivateUrl } from './is-private-url';
 
-const ZIpSchema = z.string().ip();
+const denied = new BlockList();
+const globalUnicast = new BlockList();
+globalUnicast.addSubnet('2000::', 3, 'ipv6');
 
-const WEBHOOK_DNS_LOOKUP_TIMEOUT_MS = 250;
+for (const [address, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+] as const) {
+  denied.addSubnet(address, prefix, 'ipv4');
+}
 
-type TLookupAddress = {
-  address: string;
-  family: number;
+for (const [address, prefix] of [
+  ['2001::', 23],
+  ['2001:db8::', 32],
+  ['2002::', 16],
+  ['3fff::', 20],
+] as const) {
+  denied.addSubnet(address, prefix, 'ipv6');
+}
+
+const invalidDestination = () =>
+  new AppError(AppErrorCode.WEBHOOK_INVALID_REQUEST, { message: 'Webhook requires a verified public destination' });
+
+type Address = { address: string; family: number };
+type Resolver = (hostname: string, options: { all: true; verbatim: true }) => Promise<Address | Address[]>;
+
+const normalize = (host: string) =>
+  host
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+
+const isPublic = ({ address, family }: Address) => {
+  if (family !== isIP(address)) return false;
+  if (family === 4) return !denied.check(address, 'ipv4');
+  return family === 6 && globalUnicast.check(address, 'ipv6') && !denied.check(address, 'ipv6');
 };
 
-type TLookupFn = (
-  hostname: string,
-  options: {
-    all: true;
-    verbatim: true;
-  },
-) => Promise<TLookupAddress[] | TLookupAddress>;
-
-const normalizeHostname = (hostname: string) => hostname.toLowerCase().replace(/\.+$/, '');
-
-const toAddressUrl = (address: string) => (address.includes(':') ? `http://[${address}]` : `http://${address}`);
-
-/**
- * Parse the NEXT_PRIVATE_WEBHOOK_SSRF_BYPASS_HOSTS environment variable into
- * a Set of lowercased hostnames/IPs that are allowed to resolve to private
- * addresses. The Set is built once at module load and never changes.
- *
- * Empty or unset = no bypasses (safe default).
- */
-const webhookSSRFBypassHosts = (): Set<string> => {
-  const raw = process.env['NEXT_PRIVATE_WEBHOOK_SSRF_BYPASS_HOSTS'] ?? '';
-
-  const hosts = new Set<string>();
-
-  for (const entry of raw.split(',')) {
-    const trimmed = entry.trim().toLowerCase();
-
-    if (trimmed.length > 0) {
-      hosts.add(trimmed);
-    }
-  }
-
-  return hosts;
-};
-
-const WEBHOOK_SSRF_BYPASS_HOSTS = webhookSSRFBypassHosts();
-
-/**
- * Check whether the hostname of the given URL is present in the SSRF bypass
- * list. Matches against URL.hostname which covers both DNS names and raw IP
- * addresses uniformly.
- */
-const isBypassedHost = (url: string): boolean => {
-  if (WEBHOOK_SSRF_BYPASS_HOSTS.size === 0) {
-    return false;
-  }
-
+export const resolveWebhookDestination = async (input: string, resolver: Resolver = lookup) => {
+  let url: URL;
   try {
-    const hostname = normalizeHostname(new URL(url).hostname);
-
-    return WEBHOOK_SSRF_BYPASS_HOSTS.has(hostname);
+    url = new URL(input);
   } catch {
-    return false;
+    throw invalidDestination();
   }
+
+  const host = normalize(url.hostname);
+  if (
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost')
+  ) {
+    throw invalidDestination();
+  }
+
+  const blocked = new Set(
+    (process.env.NEXT_PRIVATE_WEBHOOK_DENIED_HOSTS ?? '').split(',').map((entry) => normalize(entry.trim())),
+  );
+  if (blocked.has(host)) throw invalidDestination();
+
+  const family = isIP(host);
+  const result = family
+    ? { address: host, family }
+    : await withTimeout(resolver(host, { all: true, verbatim: true }), 3000).catch(() => null);
+  const addresses = result ? (Array.isArray(result) ? result : [result]) : [];
+
+  if (!addresses.length || !addresses.every((entry) => isPublic(entry) && !blocked.has(normalize(entry.address))))
+    throw invalidDestination();
+
+  // Node retains the original HTTP Host and TLS identity. The socket resolver
+  // only returns addresses checked for this delivery, including dual-stack fallback.
+  const pinnedLookup: LookupFunction = (hostname, options, callback) => {
+    const candidates = addresses.filter((entry) => !options.family || options.family === entry.family);
+    const first = candidates[0];
+    if (normalize(hostname) !== host || !first) {
+      callback(invalidDestination(), []);
+    } else if (options.all) {
+      callback(null, candidates);
+    } else {
+      callback(null, first.address, first.family);
+    }
+  };
+
+  return { url, pinnedLookup };
 };
 
-/**
- * Assert that a webhook URL does not point at a private/loopback address,
- * checking both the literal host and its resolved DNS records. Throws an
- * AppError with WEBHOOK_INVALID_REQUEST if it does. Hosts listed in
- * NEXT_PRIVATE_WEBHOOK_SSRF_BYPASS_HOSTS skip all checks.
- *
- * This is best-effort, non-exhaustive SSRF defence, NOT a complete mitigation.
- * It does not cover DNS rebinding (the resolved address can change between this
- * check and the actual request), obscure IP encodings, or every IPv6 form, and
- * it fails open on lookup errors/timeouts (see the catch below). Network-level
- * SSRF protection (firewall/egress rules, blocking internal services and cloud
- * metadata endpoints) remains the responsibility of the deployment.
- */
-export const assertNotPrivateUrl = async (
-  url: string,
-  options?: {
-    lookup?: TLookupFn;
-  },
-) => {
-  if (isBypassedHost(url)) {
-    return;
-  }
-
-  if (isPrivateUrl(url)) {
-    throw new AppError(AppErrorCode.WEBHOOK_INVALID_REQUEST, {
-      message: 'Webhook URL resolves to a private or loopback address',
-    });
-  }
-
-  try {
-    const hostname = normalizeHostname(new URL(url).hostname);
-
-    if (hostname.length === 0 || ZIpSchema.safeParse(hostname).success) {
-      return;
-    }
-
-    const resolveHostname = options?.lookup ?? lookup;
-
-    const lookupResult = await withTimeout(
-      resolveHostname(hostname, {
-        all: true,
-        verbatim: true,
-      }),
-      WEBHOOK_DNS_LOOKUP_TIMEOUT_MS,
-    );
-
-    if (!lookupResult) {
-      return;
-    }
-
-    const addresses = Array.isArray(lookupResult) ? lookupResult : [lookupResult];
-
-    if (addresses.some(({ address }) => isPrivateUrl(toAddressUrl(address)))) {
-      throw new AppError(AppErrorCode.WEBHOOK_INVALID_REQUEST, {
-        message: 'Webhook URL resolves to a private or loopback address',
-      });
-    }
-  } catch (err) {
-    if (err instanceof AppError) {
-      throw err;
-    }
-
-    return;
-  }
+export const assertNotPrivateUrl = async (url: string, options?: { lookup?: Resolver }) => {
+  await resolveWebhookDestination(url, options?.lookup);
 };
