@@ -12,7 +12,7 @@ import { prisma } from '@documenso/prisma';
 import { FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '../../constants/onboarding';
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import { assertRecipientNotExpired } from '../../utils/recipients';
-import { assertDocumentSigningNotRevoked } from './document-signing-state';
+import { assertDocumentSigningAvailable } from './document-signing-state';
 
 // Token validation before a transaction is insufficient: revocation may commit
 // while that request waits for a lock. Re-read signing state under the same
@@ -54,7 +54,7 @@ export const withLockedSigningSession = async <T>(
         });
       }
 
-      assertDocumentSigningNotRevoked(envelope);
+      assertDocumentSigningAvailable(envelope);
 
       for (const recipient of recipients) {
         assertRecipientNotExpired(recipient);

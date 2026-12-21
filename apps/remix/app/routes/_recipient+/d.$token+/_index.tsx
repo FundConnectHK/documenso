@@ -21,6 +21,7 @@ import { DocumentSigningAuthProvider } from '~/components/general/document-signi
 import { DocumentSigningPageViewV2 } from '~/components/general/document-signing/document-signing-page-view-v2';
 import { DocumentSigningProvider } from '~/components/general/document-signing/document-signing-provider';
 import { EnvelopeSigningProvider } from '~/components/general/document-signing/envelope-signing-provider';
+import { guardRetiredIntentTemplate } from '~/utils/retired-intent-signing.server';
 import { superLoaderJson, useSuperLoaderData } from '~/utils/super-json-loader';
 
 import type { Route } from './+types/_index';
@@ -126,12 +127,15 @@ export async function loader(loaderArgs: Route.LoaderArgs) {
     },
     select: {
       internalVersion: true,
+      externalId: true,
     },
   });
 
   if (!directEnvelope) {
     throw new Response('Not Found', { status: 404 });
   }
+
+  guardRetiredIntentTemplate(directEnvelope.externalId, loaderArgs.request);
 
   if (directEnvelope.internalVersion === 2) {
     const payloadV2 = await handleV2Loader(loaderArgs);

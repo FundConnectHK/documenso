@@ -60,6 +60,18 @@ describe('formal onboarding signing session', () => {
     });
   });
 
+  it.each([1, 2])('blocks an intent V%i even if the external ID changed before locking', async (version) => {
+    mocks.findEnvelope.mockResolvedValue({
+      ...envelope,
+      externalId: `service-core-team-onboarding-intent-v${version}-12`,
+    });
+
+    await expect(withLockedSigningSession(session, signField)).rejects.toMatchObject({
+      code: 'INVALID_REQUEST',
+    });
+    expect(signField).not.toHaveBeenCalled();
+  });
+
   it('leaves ordinary signing sessions on their existing path', async () => {
     mocks.findEnvelope.mockResolvedValue({ ...envelope, externalId: 'ordinary-document' });
 

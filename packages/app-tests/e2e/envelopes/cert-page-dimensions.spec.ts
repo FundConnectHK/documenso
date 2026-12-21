@@ -9,13 +9,13 @@ import { prisma } from '@documenso/prisma';
 import { seedUser } from '@documenso/prisma/seed/users';
 
 import { NEXT_PUBLIC_WEBAPP_URL } from '../../../lib/constants/app';
-import { createApiToken } from '../../../lib/server-only/public-api/create-api-token';
 import { RecipientRole } from '../../../prisma/generated/types';
 import type {
   TCreateEnvelopePayload,
   TCreateEnvelopeResponse,
 } from '../../../trpc/server/envelope-router/create-envelope.types';
 import type { TDistributeEnvelopeRequest } from '../../../trpc/server/envelope-router/distribute-envelope.types';
+import { createApiToken } from '../fixtures/api-token';
 import { apiSignin } from '../fixtures/authentication';
 
 const WEBAPP_BASE_URL = NEXT_PUBLIC_WEBAPP_URL();
@@ -65,7 +65,7 @@ const signAndVerifyPageDimensions = async ({
           {
             identifier,
             type: FieldType.SIGNATURE,
-            fieldMeta: { type: 'signature' },
+            fieldMeta: { type: 'signature', richTextSigningArea: false },
             page: 1,
             positionX: 10,
             positionY: 10,

@@ -89,7 +89,7 @@ export const downloadRoute = new Hono<HonoEnv>()
           context: c,
         });
       } catch (error) {
-        logger.error(error);
+        logger.error({ msg: 'Document download failed', requestId: c.var.requestId });
 
         if (error instanceof AppError) {
           if (error.code === AppErrorCode.UNAUTHORIZED) {
@@ -180,7 +180,7 @@ export const downloadRoute = new Hono<HonoEnv>()
           context: c,
         });
       } catch (error) {
-        logger.error(error);
+        logger.error({ msg: 'Document download failed', requestId: c.var.requestId });
 
         if (error instanceof AppError) {
           if (error.code === AppErrorCode.UNAUTHORIZED) {

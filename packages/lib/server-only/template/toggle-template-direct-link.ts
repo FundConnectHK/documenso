@@ -4,6 +4,7 @@ import { prisma } from '@documenso/prisma';
 
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import { mapSecondaryIdToTemplateId } from '../../utils/envelope';
+import { assertSigningEnabled } from '../document/onboarding-intent-signing';
 import { getEnvelopeWhereInput } from '../envelope/get-envelope-by-id';
 
 export type ToggleTemplateDirectLinkOptions = {
@@ -49,6 +50,10 @@ export const toggleTemplateDirectLink = async ({
     throw new AppError(AppErrorCode.NOT_FOUND, {
       message: 'Direct template link not found',
     });
+  }
+
+  if (enabled) {
+    assertSigningEnabled(envelope.externalId);
   }
 
   const updatedDirectLink = await prisma.templateDirectLink.update({

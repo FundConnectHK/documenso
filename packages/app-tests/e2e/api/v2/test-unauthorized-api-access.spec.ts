@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { NEXT_PUBLIC_WEBAPP_URL } from '@documenso/lib/constants/app';
-import { createApiToken } from '@documenso/lib/server-only/public-api/create-api-token';
 import { nanoid } from '@documenso/lib/universal/id';
 import {
   mapSecondaryIdToDocumentId,
@@ -41,6 +40,7 @@ import type {
   TUseEnvelopeResponse,
 } from '@documenso/trpc/server/envelope-router/use-envelope.types';
 
+import { createApiToken } from '../../fixtures/api-token';
 import { apiSignin } from '../../fixtures/authentication';
 
 const WEBAPP_BASE_URL = NEXT_PUBLIC_WEBAPP_URL();
@@ -216,7 +216,7 @@ test.describe('Document API V2', () => {
           height: 1,
           customText: '',
           inserted: false,
-          fieldMeta: { type: 'signature', fontSize: 14 },
+          fieldMeta: { type: 'signature', richTextSigningArea: false, fontSize: 14 },
         },
       });
 
@@ -253,7 +253,7 @@ test.describe('Document API V2', () => {
           height: 1,
           customText: '',
           inserted: false,
-          fieldMeta: { type: 'signature', fontSize: 14 },
+          fieldMeta: { type: 'signature', richTextSigningArea: false, fontSize: 14 },
         },
       });
 
@@ -3744,7 +3744,7 @@ test.describe('Document API V2', () => {
             envelopeId: doc.id,
             envelopeItemId: doc.envelopeItems[0].id,
             recipientId: recipient.id,
-            fieldMeta: { type: 'signature', fontSize: 14 },
+            fieldMeta: { type: 'signature', richTextSigningArea: false, fontSize: 14 },
           },
         });
 
@@ -3832,7 +3832,7 @@ test.describe('Document API V2', () => {
             height: 1,
             customText: '',
             inserted: false,
-            fieldMeta: { type: 'signature', fontSize: 14 },
+            fieldMeta: { type: 'signature', richTextSigningArea: false, fontSize: 14 },
           },
         });
 

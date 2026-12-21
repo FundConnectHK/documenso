@@ -57,7 +57,7 @@ const WEBHOOK_SSRF_BYPASS_HOSTS = webhookSSRFBypassHosts();
  * list. Matches against URL.hostname which covers both DNS names and raw IP
  * addresses uniformly.
  */
-const isBypassedHost = (url: string): boolean => {
+export const isBypassedHost = (url: string): boolean => {
   if (WEBHOOK_SSRF_BYPASS_HOSTS.size === 0) {
     return false;
   }
@@ -75,15 +75,16 @@ const isBypassedHost = (url: string): boolean => {
  * Asserts that a webhook URL does not resolve to a private or loopback
  * address. Throws an AppError with WEBHOOK_INVALID_REQUEST if it does.
  *
- * Hosts listed in NEXT_PRIVATE_WEBHOOK_SSRF_BYPASS_HOSTS skip all checks.
+ * Legacy host exceptions apply only when public resolution is not required.
  */
 export const assertNotPrivateUrl = async (
   url: string,
   options?: {
     lookup?: TLookupFn;
+    requirePublicResolution?: boolean;
   },
 ) => {
-  if (isBypassedHost(url)) {
+  if (!options?.requirePublicResolution && isBypassedHost(url)) {
     return;
   }
 
@@ -110,7 +111,12 @@ export const assertNotPrivateUrl = async (
       WEBHOOK_DNS_LOOKUP_TIMEOUT_MS,
     );
 
-    if (!lookupResult) {
+    if (!lookupResult || (Array.isArray(lookupResult) && !lookupResult.length)) {
+      if (options?.requirePublicResolution) {
+        throw new AppError(AppErrorCode.WEBHOOK_INVALID_REQUEST, {
+          message: 'Webhook destination could not be verified',
+        });
+      }
       return;
     }
 
@@ -125,7 +131,10 @@ export const assertNotPrivateUrl = async (
     if (err instanceof AppError) {
       throw err;
     }
-
-    return;
+    if (options?.requirePublicResolution) {
+      throw new AppError(AppErrorCode.WEBHOOK_INVALID_REQUEST, {
+        message: 'Webhook destination could not be verified',
+      });
+    }
   }
 };

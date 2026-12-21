@@ -2,6 +2,7 @@ import { EnvelopeType } from '@prisma/client';
 
 import { getServerLimits } from '@documenso/ee/server-only/limits/server';
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
+import { assertSigningEnabled } from '@documenso/lib/server-only/document/onboarding-intent-signing';
 import { createEnvelope } from '@documenso/lib/server-only/envelope/create-envelope';
 import { extractPdfPlaceholders } from '@documenso/lib/server-only/pdf/auto-place-fields';
 import { normalizePdf } from '@documenso/lib/server-only/pdf/normalize-pdf';
@@ -77,6 +78,8 @@ export const createEnvelopeRouteCaller = async ({
     attachments,
     delegatedDocumentOwner,
   } = payload;
+
+  assertSigningEnabled(externalId);
 
   const { remaining, maximumEnvelopeItemCount } = await getServerLimits({
     userId,

@@ -13,6 +13,7 @@ export const forgotPasswordRateLimit = createRateLimit({
   max: 3,
   globalMax: 20,
   window: '1h',
+  failClosed: true,
 });
 
 export const resendVerifyEmailRateLimit = createRateLimit({
@@ -20,6 +21,7 @@ export const resendVerifyEmailRateLimit = createRateLimit({
   max: 3,
   globalMax: 20,
   window: '1h',
+  failClosed: true,
 });
 
 export const request2FAEmailRateLimit = createRateLimit({
@@ -27,13 +29,21 @@ export const request2FAEmailRateLimit = createRateLimit({
   max: 5,
   globalMax: 20,
   window: '15m',
+  failClosed: true,
 });
 
-export const verifyOnboardingIntentEmailRateLimit = createRateLimit({
-  action: 'document.verify-onboarding-intent-email',
-  max: 8,
-  window: '5m',
-  failClosed: true,
+const hourlySigningEmailLimit = Number(process.env.NEXT_PRIVATE_SIGNING_OTP_EMAIL_LIMIT_PER_HOUR);
+export const enforceSigningEmailLimit =
+  process.env.NEXT_PRIVATE_SIGNING_OTP_EMAIL_LIMIT_MODE !== 'observe';
+
+export const signingEmailRateLimit = createRateLimit({
+  action: 'document.signing-email-otp',
+  max:
+    Number.isSafeInteger(hourlySigningEmailLimit) && hourlySigningEmailLimit > 0
+      ? hourlySigningEmailLimit
+      : 10,
+  window: '1h',
+  failClosed: enforceSigningEmailLimit,
 });
 
 export const retryOnboardingIntentSealRateLimit = createRateLimit({
@@ -50,6 +60,7 @@ export const loginRateLimit = createRateLimit({
   max: 10,
   globalMax: 50,
   window: '15m',
+  failClosed: true,
 });
 
 export const resetPasswordRateLimit = createRateLimit({
@@ -57,6 +68,7 @@ export const resetPasswordRateLimit = createRateLimit({
   max: 5,
   globalMax: 20,
   window: '1h',
+  failClosed: true,
 });
 
 export const verifyEmailRateLimit = createRateLimit({
@@ -64,6 +76,7 @@ export const verifyEmailRateLimit = createRateLimit({
   max: 5,
   globalMax: 20,
   window: '15m',
+  failClosed: true,
 });
 
 export const passkeyRateLimit = createRateLimit({

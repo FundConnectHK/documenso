@@ -8,6 +8,7 @@ import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
 import { jobs } from '@documenso/lib/jobs/client';
 import { createDocumentData } from '@documenso/lib/server-only/document-data/create-document-data';
 import { getDocumentWithDetailsById } from '@documenso/lib/server-only/document/get-document-with-details-by-id';
+import { assertSigningEnabled } from '@documenso/lib/server-only/document/onboarding-intent-signing';
 import { sendDocument } from '@documenso/lib/server-only/document/send-document';
 import { createEnvelope } from '@documenso/lib/server-only/envelope/create-envelope';
 import { duplicateEnvelope } from '@documenso/lib/server-only/envelope/duplicate-envelope';
@@ -477,6 +478,8 @@ export const templateRouter = router({
           templateId,
         },
       });
+
+      assertSigningEnabled(externalId.data);
 
       const isOnboardingDraft = ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(externalId.data);
       const onboardingDraftId = isOnboardingDraft

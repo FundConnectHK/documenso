@@ -2,9 +2,9 @@ import type { WebhookTriggerEvents } from '@prisma/client';
 
 import { prisma } from '@documenso/prisma';
 
-import { TEAM_MEMBER_ROLE_PERMISSIONS_MAP } from '../../constants/teams';
-import { AppError, AppErrorCode } from '../../errors/app-error';
-import { buildTeamWhereQuery } from '../../utils/teams';
+import { assertIntegrationAdmin } from '../public-api/integration-access';
+import { assertNotPrivateUrl } from './assert-webhook-url';
+import { assertWebhookDestination } from './webhook-destination';
 
 export interface CreateWebhookOptions {
   webhookUrl: string;
@@ -23,28 +23,13 @@ export const createWebhook = async ({
   userId,
   teamId,
 }: CreateWebhookOptions) => {
-  const team = await prisma.team.findFirst({
-    where: buildTeamWhereQuery({
-      teamId,
-      userId,
-      roles: TEAM_MEMBER_ROLE_PERMISSIONS_MAP['MANAGE_TEAM'],
-    }),
-  });
+  await assertIntegrationAdmin({ teamId, userId });
+  assertWebhookDestination({ teamId, url: webhookUrl, action: 'create' });
 
-  if (!team) {
-    throw new AppError(AppErrorCode.NOT_FOUND, {
-      message: 'Team not found',
-    });
-  }
+  await assertNotPrivateUrl(webhookUrl, { requirePublicResolution: true });
 
   return await prisma.webhook.create({
-    data: {
-      webhookUrl,
-      eventTriggers,
-      secret,
-      enabled,
-      userId,
-      teamId,
-    },
+    data: { webhookUrl, eventTriggers, secret, enabled, userId, teamId },
+    select: { id: true },
   });
 };

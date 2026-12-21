@@ -45,10 +45,11 @@ import {
   getRecipientsWithMissingFields,
   isRecipientEmailValidForSending,
 } from '../../utils/recipients';
+import { assertSigningDistribution } from '../email/signing-mail-policy';
 import { getEnvelopeWhereInput } from '../envelope/get-envelope-by-id';
 import { insertFormValuesInPdf } from '../pdf/insert-form-values-in-pdf';
 import { triggerWebhook } from '../webhooks/trigger/trigger-webhook';
-import { assertDocumentSigningNotRevoked, lockDocumentForSending } from './document-signing-state';
+import { assertDocumentSigningAvailable, lockDocumentForSending } from './document-signing-state';
 
 export type SendDocumentOptions = {
   id: EnvelopeIdOptions;
@@ -102,7 +103,7 @@ export const sendDocument = async ({
     throw new Error('Document not found');
   }
 
-  assertDocumentSigningNotRevoked(envelope);
+  assertDocumentSigningAvailable(envelope);
 
   if (envelope.recipients.length === 0) {
     throw new Error('Document has no recipients');
@@ -119,17 +120,29 @@ export const sendDocument = async ({
 
   const signingOrder = envelope.documentMeta?.signingOrder || DocumentSigningOrder.PARALLEL;
 
-  let recipientsToNotify = envelope.recipients;
+  const invitationsEnabled = extractDerivedDocumentEmailSettings(
+    envelope.documentMeta,
+  ).recipientSigningRequest;
+  const shouldQueueInvitation =
+    isFormalOnboarding || forceOnboardingInvite || (sendEmail ?? invitationsEnabled);
+  const pendingRecipients = envelope.recipients.filter(
+    (recipient) =>
+      recipient.signingStatus === SigningStatus.NOT_SIGNED && recipient.role !== RecipientRole.CC,
+  );
+  const sequential = signingOrder === DocumentSigningOrder.SEQUENTIAL;
+  // Select the current signer before skipping delivered invitations. A retry must not
+  // advance past an unsigned recipient. Fully signed direct templates only need sealing.
+  const recipientsToNotify = (
+    sequential ? pendingRecipients.slice(0, 1) : pendingRecipients
+  ).filter((recipient) => recipient.sendStatus !== SendStatus.SENT);
+  const willHandoff =
+    sequential && (isFormalOnboarding || invitationsEnabled) && pendingRecipients.length > 1;
 
-  if (signingOrder === DocumentSigningOrder.SEQUENTIAL) {
-    // Get the currently active recipient.
-    recipientsToNotify = envelope.recipients
-      .filter((r) => r.signingStatus === SigningStatus.NOT_SIGNED && r.role !== RecipientRole.CC)
-      .slice(0, 1);
-
-    // A retry must never move to the next recipient while the current signer is pending.
-    recipientsToNotify = recipientsToNotify.filter((r) => r.sendStatus !== SendStatus.SENT);
-  }
+  assertSigningDistribution({
+    teamId: envelope.teamId,
+    senderId: shouldQueueInvitation && pendingRecipients.length > 0 ? userId : undefined,
+    handoffOwnerId: willHandoff ? envelope.userId : undefined,
+  });
 
   if (envelope.envelopeItems.length === 0) {
     throw new Error('Missing envelope items');
@@ -320,25 +333,9 @@ export const sendDocument = async ({
     { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 15000 },
   );
 
-  const isRecipientSigningRequestEmailEnabled = extractDerivedDocumentEmailSettings(
-    envelope.documentMeta,
-  ).recipientSigningRequest;
-
-  // Only send email if one of the following is true:
-  // - It is explicitly set
-  // - The email is enabled for signing requests AND sendEmail is undefined
-  if (
-    isFormalOnboarding ||
-    forceOnboardingInvite ||
-    sendEmail ||
-    (isRecipientSigningRequestEmailEnabled && sendEmail === undefined)
-  ) {
+  if (shouldQueueInvitation) {
     await Promise.all(
       recipientsToNotify.map(async (recipient) => {
-        if (recipient.sendStatus === SendStatus.SENT || recipient.role === RecipientRole.CC) {
-          return;
-        }
-
         await jobs.triggerJob({
           name: 'send.signing.requested.email',
           payload: {

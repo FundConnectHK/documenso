@@ -1,4 +1,3 @@
-import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { createReadableStreamFromReadable } from '@react-router/node';
 import { isbot } from 'isbot';
@@ -8,10 +7,10 @@ import { renderToPipeableStream } from 'react-dom/server';
 import type { AppLoadContext, EntryContext } from 'react-router';
 import { ServerRouter } from 'react-router';
 
-import { APP_I18N_OPTIONS } from '@documenso/lib/constants/i18n';
-import { dynamicActivate, extractLocaleData } from '@documenso/lib/utils/i18n';
+import { getI18nInstance } from '@documenso/lib/client-only/providers/i18n-server';
+import { dynamicActivate } from '@documenso/lib/utils/i18n';
 
-import { langCookie } from './storage/lang-cookie.server';
+import { resolveRequestLanguage } from './storage/lang-cookie.server';
 
 export const streamTimeout = 5_000;
 
@@ -22,13 +21,13 @@ export default async function handleRequest(
   routerContext: EntryContext,
   _loadContext: AppLoadContext,
 ) {
-  let language = await langCookie.parse(request.headers.get('cookie') ?? '');
+  const { lang, isSigningPage } = await resolveRequestLanguage(request);
 
-  if (!APP_I18N_OPTIONS.supportedLangs.includes(language)) {
-    language = extractLocaleData({ headers: request.headers }).lang;
+  if (!isSigningPage) {
+    await dynamicActivate(lang);
   }
 
-  await dynamicActivate(language);
+  const i18n = await getI18nInstance(lang);
 
   return new Promise((resolve, reject) => {
     let shellRendered = false;

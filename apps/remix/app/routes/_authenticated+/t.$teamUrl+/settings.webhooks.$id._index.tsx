@@ -34,7 +34,6 @@ import { Skeleton } from '@documenso/ui/primitives/skeleton';
 import { SpinnerBox } from '@documenso/ui/primitives/spinner';
 import { TableCell } from '@documenso/ui/primitives/table';
 import { Tabs, TabsList, TabsTrigger } from '@documenso/ui/primitives/tabs';
-import { useToast } from '@documenso/ui/primitives/use-toast';
 
 import { WebhookEditDialog } from '~/components/dialogs/webhook-edit-dialog';
 import { WebhookTestDialog } from '~/components/dialogs/webhook-test-dialog';
@@ -60,7 +59,6 @@ export function meta() {
 
 export default function WebhookPage({ params }: Route.ComponentProps) {
   const { t, i18n } = useLingui();
-  const { toast } = useToast();
 
   const { pathname } = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -77,7 +75,7 @@ export default function WebhookPage({ params }: Route.ComponentProps) {
 
   const { data: webhook, isLoading } = trpc.webhook.getWebhookById.useQuery(
     {
-      id: params.id,
+      id: params.id ?? '',
     },
     { enabled: !!params.id, retry: false },
   );
@@ -86,14 +84,17 @@ export default function WebhookPage({ params }: Route.ComponentProps) {
     data,
     isLoading: isLogsLoading,
     isLoadingError: isLogsLoadingError,
-  } = trpc.webhook.calls.find.useQuery({
-    webhookId: params.id,
-    page: parsedSearchParams.page,
-    perPage: parsedSearchParams.perPage,
-    status: parsedSearchParams.status,
-    events: parsedSearchParams.events,
-    query: parsedSearchParams.query,
-  });
+  } = trpc.webhook.calls.find.useQuery(
+    {
+      webhookId: params.id ?? '',
+      page: parsedSearchParams.page,
+      perPage: parsedSearchParams.perPage,
+      status: parsedSearchParams.status,
+      events: parsedSearchParams.events,
+      query: parsedSearchParams.query,
+    },
+    { enabled: !!params.id && !!webhook, retry: false },
+  );
 
   /**
    * Handle debouncing the search query.
@@ -214,7 +215,7 @@ export default function WebhookPage({ params }: Route.ComponentProps) {
           404: {
             heading: msg`Webhook not found`,
             subHeading: msg`404 Webhook not found`,
-            message: msg`The webhook you are looking for may have been removed, renamed or may have never existed.`,
+            message: msg`Check that the webhook exists and that you are an authorised team administrator who signed in with two-factor authentication in the last 10 minutes.`,
           },
         }}
         primaryButton={

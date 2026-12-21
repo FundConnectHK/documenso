@@ -1,16 +1,21 @@
+import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
 import { deleteTokenById } from '@documenso/lib/server-only/public-api/delete-api-token-by-id';
 
-import { authenticatedProcedure } from '../trpc';
+import { integrationProcedure } from '../integration-procedure';
 import {
   ZDeleteApiTokenRequestSchema,
   ZDeleteApiTokenResponseSchema,
 } from './delete-api-token.types';
 
-export const deleteApiTokenRoute = authenticatedProcedure
+export const deleteApiTokenRoute = integrationProcedure
   .input(ZDeleteApiTokenRequestSchema)
   .output(ZDeleteApiTokenResponseSchema)
   .mutation(async ({ input, ctx }) => {
     const { id, teamId } = input;
+
+    if (teamId !== ctx.teamId) {
+      throw new AppError(AppErrorCode.UNAUTHORIZED, { statusCode: 403 });
+    }
 
     ctx.logger.info({
       input: {

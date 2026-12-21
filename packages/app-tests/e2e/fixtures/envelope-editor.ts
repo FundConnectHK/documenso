@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { NEXT_PUBLIC_WEBAPP_URL } from '@documenso/lib/constants/app';
-import { createApiToken } from '@documenso/lib/server-only/public-api/create-api-token';
 import { DEFAULT_EMBEDDED_EDITOR_CONFIG } from '@documenso/lib/types/envelope-editor';
 import { seedBlankDocument } from '@documenso/prisma/seed/documents';
 import { seedBlankTemplate } from '@documenso/prisma/seed/templates';
 import { seedUser } from '@documenso/prisma/seed/users';
 
+import { createApiToken } from './api-token';
 import { apiSignin } from './authentication';
+import { assertLocalEditorFixture } from './local-integration-admin';
 
 const examplePdfBuffer = fs.readFileSync(path.join(__dirname, '../../../../assets/example.pdf'));
 
@@ -162,6 +163,7 @@ export const openEmbeddedEnvelopeEditor = async (
     darkModeDisabled,
   }: OpenEmbeddedEnvelopeEditorOptions,
 ): Promise<TEnvelopeEditorSurface> => {
+  assertLocalEditorFixture();
   const { user, team } = await seedUser();
 
   const envelopeToEdit =
@@ -184,7 +186,7 @@ export const openEmbeddedEnvelopeEditor = async (
     userId: user.id,
     teamId: team.id,
     tokenName: `${tokenNamePrefix}-${envelopeType.toLowerCase()}`,
-    expiresIn: null,
+    expiresIn: 'ONE_DAY',
   });
 
   const embeddedToken = await resolveEmbeddingToken(
@@ -409,6 +411,7 @@ const resolveEmbeddingToken = async (
   const response = await page
     .context()
     .request.post(`${NEXT_PUBLIC_WEBAPP_URL()}/api/v2/embedding/create-presign-token`, {
+      maxRedirects: 0,
       headers: {
         Authorization: `Bearer ${inputToken}`,
         'Content-Type': 'application/json',

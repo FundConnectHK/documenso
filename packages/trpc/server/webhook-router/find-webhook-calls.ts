@@ -1,18 +1,17 @@
-import { Prisma, WebhookCallStatus, WebhookTriggerEvents } from '@prisma/client';
+import type { Prisma, WebhookCallStatus, WebhookTriggerEvents } from '@prisma/client';
 
-import { TEAM_MEMBER_ROLE_PERMISSIONS_MAP } from '@documenso/lib/constants/teams';
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
+import { integrationAdminWhere } from '@documenso/lib/server-only/public-api/integration-access';
 import type { FindResultResponse } from '@documenso/lib/types/search-params';
-import { buildTeamWhereQuery } from '@documenso/lib/utils/teams';
 import { prisma } from '@documenso/prisma';
 
-import { authenticatedProcedure } from '../trpc';
+import { integrationProcedure } from '../integration-procedure';
 import {
   ZFindWebhookCallsRequestSchema,
   ZFindWebhookCallsResponseSchema,
 } from './find-webhook-calls.types';
 
-export const findWebhookCallsRoute = authenticatedProcedure
+export const findWebhookCallsRoute = integrationProcedure
   .input(ZFindWebhookCallsRequestSchema)
   .output(ZFindWebhookCallsResponseSchema)
   .query(async ({ input, ctx }) => {
@@ -58,12 +57,9 @@ export const findWebhookCalls = async ({
   const webhook = await prisma.webhook.findFirst({
     where: {
       id: webhookId,
-      team: buildTeamWhereQuery({
-        teamId,
-        userId,
-        roles: TEAM_MEMBER_ROLE_PERMISSIONS_MAP.MANAGE_TEAM,
-      }),
+      team: integrationAdminWhere({ teamId, userId }),
     },
+    select: { id: true },
   });
 
   if (!webhook) {
@@ -85,6 +81,14 @@ export const findWebhookCalls = async ({
   const [data, count] = await Promise.all([
     prisma.webhookCall.findMany({
       where: whereClause,
+      select: {
+        webhookId: true,
+        id: true,
+        status: true,
+        event: true,
+        responseCode: true,
+        createdAt: true,
+      },
       skip: Math.max(page - 1, 0) * perPage,
       take: perPage,
       orderBy: {

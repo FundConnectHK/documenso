@@ -2,23 +2,31 @@
  * 創建測試數據並輸出 curl 命令，用於驗證 /api/v2/template/use 的 prefill 和富文本替換
  * 運行: npx tsx scripts/test-template-use-curl.ts
  */
-import { createApiToken } from '@documenso/lib/server-only/public-api/create-api-token';
+import { getApiTokenByToken } from '@documenso/lib/server-only/public-api/get-api-token-by-token';
 import { mapSecondaryIdToTemplateId } from '@documenso/lib/utils/envelope';
 import { prisma } from '@documenso/prisma';
 import { FieldType, RecipientRole } from '@documenso/prisma/client';
 import { seedBlankTemplate } from '@documenso/prisma/seed/templates';
-import { seedUser } from '@documenso/prisma/seed/users';
+
+import { assertLocalEditorFixture } from '../packages/app-tests/e2e/fixtures/local-integration-admin';
 
 const BASE_URL = process.env.NEXT_PUBLIC_WEBAPP_URL || 'http://localhost:3000';
 
 async function main() {
-  const { user, team } = await seedUser();
-  const { token } = await createApiToken({
-    userId: user.id,
-    teamId: team.id,
-    tokenName: 'test-template-use',
-    expiresIn: null,
-  });
+  assertLocalEditorFixture();
+  const token = process.env.DOCUMENSO_API_TOKEN;
+  if (!token) {
+    throw new Error('Missing local test token');
+  }
+  const { user: actor, team } = await getApiTokenByToken({ token });
+  if (
+    actor.disabled ||
+    team.organisation.owner.disabled ||
+    !actor.email.endsWith('@test.documenso.com')
+  ) {
+    throw new Error('Expected a local test account');
+  }
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: actor.id } });
 
   const template = await seedBlankTemplate(user, team.id, {
     createTemplateOptions: { title: 'Test Rich Text Prefill' },
@@ -71,11 +79,10 @@ async function main() {
   console.log('\n=== 測試數據已創建 ===\n');
   console.log('模板 ID:', templateId);
   console.log('文字欄位 ID:', textField.id);
-  console.log('API Token:', token);
   console.log('\n=== 執行以下 curl 命令 ===\n');
   console.log(`curl -X POST "${BASE_URL}/api/v2-beta/template/use" \\
   -H "Content-Type: application/json" \\
-  -H "Authorization: Bearer ${token}" \\
+  -H "Authorization: Bearer \${DOCUMENSO_API_TOKEN:?}" \\
   -d '{
   "templateId": ${templateId},
   "recipients": [
@@ -94,7 +101,7 @@ async function main() {
 
 main()
   .then(() => process.exit(0))
-  .catch((e) => {
-    console.error(e);
+  .catch(() => {
+    console.error('僅限本地測試帳戶，請檢查 DOCUMENSO_API_TOKEN 和資料庫設定。');
     process.exit(1);
   });

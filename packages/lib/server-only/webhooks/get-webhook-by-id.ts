@@ -1,7 +1,6 @@
 import { prisma } from '@documenso/prisma';
 
-import { TEAM_MEMBER_ROLE_PERMISSIONS_MAP } from '../../constants/teams';
-import { buildTeamWhereQuery } from '../../utils/teams';
+import { integrationAdminWhere } from '../public-api/integration-access';
 
 export type GetWebhookByIdOptions = {
   id: string;
@@ -10,14 +9,10 @@ export type GetWebhookByIdOptions = {
 };
 
 export const getWebhookById = async ({ id, userId, teamId }: GetWebhookByIdOptions) => {
-  return await prisma.webhook.findFirstOrThrow({
-    where: {
-      id,
-      team: buildTeamWhereQuery({
-        teamId,
-        userId,
-        roles: TEAM_MEMBER_ROLE_PERMISSIONS_MAP.MANAGE_TEAM,
-      }),
-    },
+  const webhook = await prisma.webhook.findFirstOrThrow({
+    where: { id, team: integrationAdminWhere({ teamId, userId }) },
+    omit: { secret: true },
   });
+
+  return { ...webhook, secret: null };
 };

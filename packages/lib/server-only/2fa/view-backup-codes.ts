@@ -1,8 +1,11 @@
 import type { User } from '@prisma/client';
 
+import { prisma } from '@documenso/prisma';
+
 import { AppError } from '../../errors/app-error';
 import { getBackupCodes } from './get-backup-code';
 import { validateTwoFactorAuthentication } from './validate-2fa';
+import { consumeBackupCode } from './verify-backup-code';
 
 type ViewBackupCodesOptions = {
   user: Pick<
@@ -13,14 +16,17 @@ type ViewBackupCodesOptions = {
 };
 
 export const viewBackupCodes = async ({ token, user }: ViewBackupCodesOptions) => {
-  let isValid = await validateTwoFactorAuthentication({ totpCode: token, user });
+  const isTotp = await validateTwoFactorAuthentication({ totpCode: token, user });
 
-  if (!isValid) {
-    isValid = await validateTwoFactorAuthentication({ backupCode: token, user });
-  }
+  if (!isTotp) {
+    const remaining = await prisma.$transaction(async (tx) =>
+      consumeBackupCode(tx, user.id, token),
+    );
+    if (!remaining) {
+      throw new AppError('INCORRECT_TWO_FACTOR_CODE');
+    }
 
-  if (!isValid) {
-    throw new AppError('INCORRECT_TWO_FACTOR_CODE');
+    return remaining;
   }
 
   const backupCodes = getBackupCodes({ user });

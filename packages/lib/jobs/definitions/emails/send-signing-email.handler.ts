@@ -2,8 +2,8 @@ import { createElement } from 'react';
 
 import { msg } from '@lingui/core/macro';
 import {
-  DocumentSource,
   DocumentSigningOrder,
+  DocumentSource,
   DocumentStatus,
   EnvelopeType,
   OrganisationType,
@@ -17,6 +17,7 @@ import DocumentInviteEmailTemplate from '@documenso/email/templates/document-inv
 import {
   FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN,
   ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN,
+  ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN,
 } from '@documenso/lib/constants/onboarding';
 import { isRecipientEmailValidForSending } from '@documenso/lib/utils/recipients';
 import { prisma } from '@documenso/prisma';
@@ -29,6 +30,7 @@ import {
   getRecipientActionVerbZhHk,
 } from '../../../constants/recipient-roles';
 import { getEmailContext } from '../../../server-only/email/get-email-context';
+import { assertSigningMail } from '../../../server-only/email/signing-mail-policy';
 import { DOCUMENT_AUDIT_LOG_TYPE } from '../../../types/document-audit-logs';
 import { extractDerivedDocumentEmailSettings } from '../../../types/document-email';
 import { createDocumentAuditLogData } from '../../../utils/document-audit-logs';
@@ -88,7 +90,16 @@ export const run = async ({
 
   const { documentMeta, team } = envelope;
 
-  if (recipient.role === RecipientRole.CC) {
+  if (
+    recipient.role === RecipientRole.CC ||
+    recipient.envelopeId !== envelope.id ||
+    recipient.documentDeletedAt ||
+    ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN.test(envelope.externalId ?? '') ||
+    envelope.signingRevokedAt ||
+    envelope.deletedAt ||
+    recipient.signingStatus === SigningStatus.SIGNED ||
+    recipient.signingStatus === SigningStatus.REJECTED
+  ) {
     return;
   }
 
@@ -101,22 +112,17 @@ export const run = async ({
   const isFormalOnboarding = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(
     envelope.externalId ?? '',
   );
-  if (
-    isOnboardingInvitation &&
-    (recipient.envelopeId !== envelope.id ||
-      recipient.sendStatus === SendStatus.SENT ||
-      envelope.signingRevokedAt ||
-      envelope.deletedAt)
-  ) {
+  if (isOnboardingInvitation && recipient.sendStatus === SendStatus.SENT) {
     return;
   }
   if (!isRecipientSigningRequestEmailEnabled && !isOnboardingInvitation) {
     return;
   }
-  const canSendEmail = isRecipientEmailValidForSending(recipient);
-  if (isOnboardingDocument && !canSendEmail) {
+  if (!isRecipientEmailValidForSending(recipient)) {
     return;
   }
+
+  const { strict } = assertSigningMail({ type: 'invitation', teamId: envelope.teamId, userId });
 
   const { branding, emailLanguage, settings, organisationType, senderEmail, replyToEmail } =
     await getEmailContext({
@@ -176,6 +182,11 @@ export const run = async ({
     }
   }
 
+  if (strict) {
+    emailSubject = i18n._(msg`Please ${recipientActionVerb} this document`);
+    emailMessage = '';
+  }
+
   const customEmailTemplate = {
     'signer.name': name,
     'signer.email': email,
@@ -220,7 +231,9 @@ export const run = async ({
       },
       from: senderEmail,
       replyTo: replyToEmail,
-      subject: renderCustomEmailTemplate(documentMeta?.subject || emailSubject, customEmailTemplate),
+      subject: strict
+        ? emailSubject
+        : renderCustomEmailTemplate(documentMeta?.subject || emailSubject, customEmailTemplate),
       html,
       text,
     });
@@ -241,8 +254,11 @@ export const run = async ({
     },
   });
 
-  if (isFormalOnboarding) {
-    const delivered = await io.runTask('deliver-formal-onboarding-invitation', async () => {
+  if (isFormalOnboarding || documentMeta?.signingOrder === DocumentSigningOrder.SEQUENTIAL) {
+    const task = isFormalOnboarding
+      ? 'deliver-formal-onboarding-invitation'
+      : 'deliver-sequential-invitation';
+    const delivered = await io.runTask(task, async () => {
       return await prisma.$transaction(
         async (tx) => {
           // The completion handler and a distribution retry can enqueue together.
@@ -257,17 +273,23 @@ export const run = async ({
             },
           });
           const next = current?.recipients.find(
-            (signer) => signer.signingStatus !== SigningStatus.SIGNED,
+            (signer) =>
+              (isFormalOnboarding || signer.role !== RecipientRole.CC) &&
+              signer.signingStatus !== SigningStatus.SIGNED,
           );
           if (
             !current ||
             current.externalId !== envelope.externalId ||
+            current.teamId !== envelope.teamId ||
             current.deletedAt ||
             current.signingRevokedAt ||
             current.status !== DocumentStatus.PENDING ||
             current.documentMeta?.signingOrder !== DocumentSigningOrder.SEQUENTIAL ||
             next?.id !== recipient.id ||
-            next.role !== RecipientRole.SIGNER ||
+            (isFormalOnboarding && next.role !== RecipientRole.SIGNER) ||
+            next.role !== recipient.role ||
+            (!isOnboardingInvitation &&
+              !extractDerivedDocumentEmailSettings(current.documentMeta).recipientSigningRequest) ||
             next.signingStatus !== SigningStatus.NOT_SIGNED ||
             next.sendStatus === SendStatus.SENT ||
             next.documentDeletedAt ||
@@ -298,9 +320,7 @@ export const run = async ({
     return;
   }
 
-  if (canSendEmail) {
-    await io.runTask('send-signing-email', sendSigningEmail);
-  }
+  await io.runTask('send-signing-email', sendSigningEmail);
 
   await io.runTask('update-recipient', async () => {
     await prisma.recipient.update({

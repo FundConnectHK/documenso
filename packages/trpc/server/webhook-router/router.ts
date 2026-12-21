@@ -5,7 +5,8 @@ import { getWebhookById } from '@documenso/lib/server-only/webhooks/get-webhook-
 import { getWebhooksByTeamId } from '@documenso/lib/server-only/webhooks/get-webhooks-by-team-id';
 import { triggerTestWebhook } from '@documenso/lib/server-only/webhooks/trigger-test-webhook';
 
-import { authenticatedProcedure, router } from '../trpc';
+import { integrationProcedure } from '../integration-procedure';
+import { router } from '../trpc';
 import { findWebhookCallsRoute } from './find-webhook-calls';
 import { resendWebhookCallRoute } from './resend-webhook-call';
 import {
@@ -22,7 +23,7 @@ export const webhookRouter = router({
     resend: resendWebhookCallRoute,
   },
 
-  getTeamWebhooks: authenticatedProcedure.query(async ({ ctx }) => {
+  getTeamWebhooks: integrationProcedure.query(async ({ ctx }) => {
     ctx.logger.info({
       input: {
         teamId: ctx.teamId,
@@ -32,7 +33,7 @@ export const webhookRouter = router({
     return await getWebhooksByTeamId(ctx.teamId, ctx.user.id);
   }),
 
-  getWebhookById: authenticatedProcedure
+  getWebhookById: integrationProcedure
     .input(ZGetWebhookByIdRequestSchema)
     .query(async ({ input, ctx }) => {
       const { id } = input;
@@ -50,7 +51,7 @@ export const webhookRouter = router({
       });
     }),
 
-  createWebhook: authenticatedProcedure
+  createWebhook: integrationProcedure
     .input(ZCreateWebhookRequestSchema)
     .mutation(async ({ input, ctx }) => {
       const { enabled, eventTriggers, secret, webhookUrl } = input;
@@ -65,7 +66,7 @@ export const webhookRouter = router({
       });
     }),
 
-  deleteWebhook: authenticatedProcedure
+  deleteWebhook: integrationProcedure
     .input(ZDeleteWebhookRequestSchema)
     .mutation(async ({ input, ctx }) => {
       const { id } = input;
@@ -83,7 +84,7 @@ export const webhookRouter = router({
       });
     }),
 
-  editWebhook: authenticatedProcedure
+  editWebhook: integrationProcedure
     .input(ZEditWebhookRequestSchema)
     .mutation(async ({ input, ctx }) => {
       const { id, ...data } = input;
@@ -102,7 +103,7 @@ export const webhookRouter = router({
       });
     }),
 
-  testWebhook: authenticatedProcedure
+  testWebhook: integrationProcedure
     .input(ZTriggerTestWebhookRequestSchema)
     .mutation(async ({ input, ctx }) => {
       const { id, event } = input;

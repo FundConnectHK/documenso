@@ -2,8 +2,13 @@ import type { Envelope, Prisma } from '@prisma/client';
 import { DocumentStatus } from '@prisma/client';
 
 import { AppError, AppErrorCode } from '../../errors/app-error';
+import { assertSigningEnabled } from './onboarding-intent-signing';
 
-export const assertDocumentSigningNotRevoked = (envelope: Pick<Envelope, 'signingRevokedAt'>) => {
+export const assertDocumentSigningAvailable = (
+  envelope: Pick<Envelope, 'signingRevokedAt' | 'externalId'>,
+) => {
+  assertSigningEnabled(envelope.externalId);
+
   if (envelope.signingRevokedAt) {
     throw new AppError(AppErrorCode.INVALID_REQUEST, {
       message: 'DOCUMENT_SIGNING_REVOKED',
@@ -35,7 +40,7 @@ export const lockDocumentForSending = async ({
     throw new AppError(AppErrorCode.UNAUTHORIZED, { message: 'Document team has changed' });
   }
 
-  assertDocumentSigningNotRevoked(envelope);
+  assertDocumentSigningAvailable(envelope);
 
   if (
     envelope.status !== DocumentStatus.PENDING &&

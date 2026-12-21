@@ -18,6 +18,7 @@ import {
 import { createDocumentAuthOptions, extractDocumentAuthMethods } from '../../utils/document-auth';
 import type { EnvelopeIdOptions } from '../../utils/envelope';
 import { buildTeamWhereQuery, canAccessTeamDocument } from '../../utils/teams';
+import { assertSigningEnabled } from '../document/onboarding-intent-signing';
 import { triggerWebhook } from '../webhooks/trigger/trigger-webhook';
 import { getEnvelopeWhereInput } from './get-envelope-by-id';
 
@@ -77,6 +78,12 @@ export const updateEnvelope = async ({
     throw new AppError(AppErrorCode.NOT_FOUND, {
       message: 'Envelope not found',
     });
+  }
+
+  const isExternalIdSame = data.externalId === undefined || data.externalId === envelope.externalId;
+  if (!isExternalIdSame) {
+    assertSigningEnabled(envelope.externalId);
+    assertSigningEnabled(data.externalId);
   }
 
   if (
@@ -188,7 +195,6 @@ export const updateEnvelope = async ({
   }
 
   const isTitleSame = data.title === undefined || data.title === envelope.title;
-  const isExternalIdSame = data.externalId === undefined || data.externalId === envelope.externalId;
   const isGlobalAccessSame =
     documentGlobalAccessAuth === undefined ||
     isDeepEqual(documentGlobalAccessAuth, newGlobalAccessAuth);

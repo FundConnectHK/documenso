@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { WebhookCallStatus } from '@prisma/client';
 
+import { assertIntegrationAdmin } from '@documenso/lib/server-only/public-api/integration-access';
 import { executeWebhookCall } from '@documenso/lib/server-only/webhooks/execute-webhook-call';
 import { prisma } from '@documenso/prisma';
 
@@ -22,7 +23,19 @@ export const run = async ({
     },
   });
 
-  const { webhookUrl: url, secret } = webhook;
+  const { webhookUrl: url, secret, teamId } = webhook;
+  const { manual } = payload;
+
+  if (!webhook.enabled || !webhook.eventTriggers.includes(event)) {
+    throw new Error('Webhook is not enabled for this event');
+  }
+
+  if (manual) {
+    if (teamId !== manual.teamId || webhook.updatedAt.toISOString() !== manual.updatedAt) {
+      throw new Error('Webhook changed after enqueue');
+    }
+    await assertIntegrationAdmin({ teamId, userId: manual.userId });
+  }
 
   const payloadData = {
     event,
@@ -31,7 +44,14 @@ export const run = async ({
     webhookEndpoint: url,
   };
 
-  const result = await executeWebhookCall({ url, body: payloadData, secret });
+  const result = await executeWebhookCall({
+    teamId,
+    webhookId,
+    url,
+    body: payloadData,
+    secret,
+    action: manual ? 'manual' : 'automatic',
+  });
 
   await prisma.webhookCall.create({
     data: {
@@ -39,10 +59,8 @@ export const run = async ({
       event,
       status: result.success ? WebhookCallStatus.SUCCESS : WebhookCallStatus.FAILED,
       // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
-      requestBody: payloadData as Prisma.InputJsonValue,
+      requestBody: { payload: data } as Prisma.InputJsonValue,
       responseCode: result.responseCode,
-      responseBody: result.responseBody,
-      responseHeaders: result.responseHeaders,
       webhookId: webhook.id,
     },
   });

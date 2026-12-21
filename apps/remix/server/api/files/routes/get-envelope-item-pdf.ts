@@ -99,8 +99,8 @@ export const handleEnvelopeItemPdfRequest = async ({
   const file = await getFileServerSide({
     type: envelopeItem.documentData.type,
     data: documentDataToUse,
-  }).catch((error) => {
-    console.error(error);
+  }).catch(() => {
+    console.error('Document file unavailable');
 
     return null;
   });

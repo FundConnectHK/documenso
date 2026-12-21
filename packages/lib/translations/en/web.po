@@ -17,6 +17,78 @@ msgstr ""
 msgid ".PDF documents accepted (max {APP_DOCUMENT_UPLOAD_SIZE_LIMIT}MB)"
 msgstr ".PDF documents accepted (max {APP_DOCUMENT_UPLOAD_SIZE_LIMIT}MB)"
 
+#: apps/remix/app/components/forms/token.tsx
+msgid "1 day"
+msgstr "1 day"
+
+#: apps/remix/app/components/forms/token.tsx
+msgid "30 days"
+msgstr "30 days"
+
+#: apps/remix/app/components/forms/token.tsx
+msgid "90 days"
+msgstr "90 days"
+
+#: apps/remix/app/routes/_recipient+/sign.$token+/complete.tsx
+msgid "Check again"
+msgstr "Check again"
+
+#: apps/remix/app/routes/_authenticated+/t.$teamUrl+/settings.webhooks.$id._index.tsx
+msgid "Check that the webhook exists and that you are an authorised team administrator who signed in with two-factor authentication in the last 10 minutes."
+msgstr "Check that the webhook exists and that you are an authorised team administrator who signed in with two-factor authentication in the last 10 minutes."
+
+#: apps/remix/app/components/forms/token.tsx
+msgid "Creating or revoking tokens requires an authorised team administrator who signed in with two-factor authentication in the last 10 minutes."
+msgstr "Creating or revoking tokens requires an authorised team administrator who signed in with two-factor authentication in the last 10 minutes."
+
+#: apps/remix/app/components/general/document-signing/access-auth-2fa-form.tsx
+msgid "Enter the 6-digit code from your latest email. If an earlier code no longer works, request a new one below."
+msgstr "Enter the 6-digit code from your latest email. If an earlier code no longer works, request a new one below."
+
+#: apps/remix/app/components/general/document-signing/document-signing-complete-dialog.tsx
+msgid "Invalid or expired verification code. Please try again or request a new code."
+msgstr "Invalid or expired verification code. Please try again or request a new code."
+
+#: apps/remix/app/components/dialogs/webhook-edit-dialog.tsx
+msgid "Leave blank to keep the current secret. Enter a new secret when changing a protected URL."
+msgstr "Leave blank to keep the current secret. Enter a new secret when changing a protected URL."
+
+#: apps/remix/app/routes/_recipient+/sign.$token+/complete.tsx
+msgid "Online download is unavailable for this verification setting. If the completion email includes the signed PDF, open it from the email."
+msgstr "Online download is unavailable for this verification setting. If the completion email includes the signed PDF, open it from the email."
+
+#: apps/remix/app/routes/_authenticated+/t.$teamUrl+/settings.webhooks._index.tsx
+msgid "Only authorised team administrators who signed in with two-factor authentication in the last 10 minutes can manage webhooks. Use an approved HTTPS URL."
+msgstr "Only authorised team administrators who signed in with two-factor authentication in the last 10 minutes can manage webhooks. Use an approved HTTPS URL."
+
+#: apps/remix/app/components/general/webhook-logs-sheet.tsx
+msgid "Only delivery metadata is shown to protect confidential information."
+msgstr "Only delivery metadata is shown to protect confidential information."
+
+#: packages/email/template-components/template-document-completed.tsx
+msgid "Open the PDF attached to this email to view your signed document."
+msgstr "Open the PDF attached to this email to view your signed document."
+
+#: apps/remix/app/components/forms/signin.tsx
+msgid "Sign-in is temporarily unavailable. Please try again later."
+msgstr "Sign-in is temporarily unavailable. Please try again later."
+
+#: apps/remix/app/components/general/document-signing/document-signing-complete-dialog.tsx
+msgid "Too many attempts. Please wait a few minutes before trying again."
+msgstr "Too many attempts. Please wait a few minutes before trying again."
+
+#: apps/remix/app/components/general/document-signing/access-auth-2fa-form.tsx
+msgid "Too many requests. Please wait before requesting another code."
+msgstr "Too many requests. Please wait before requesting another code."
+
+#: apps/remix/app/components/forms/signin.tsx
+msgid "Too many sign-in attempts. Please wait before trying again."
+msgstr "Too many sign-in attempts. Please wait before trying again."
+
+#: apps/remix/app/routes/_recipient+/sign.$token+/complete.tsx
+msgid "Your signature is recorded. The signed PDF is being prepared."
+msgstr "Your signature is recorded. The signed PDF is being prepared."
+
 #. placeholder {0}: invalidEmails[0].value
 #: apps/remix/app/components/general/default-recipients-multiselect-combobox.tsx
 msgid "\"{0}\" is not a valid email address."
@@ -6880,6 +6952,10 @@ msgstr "Oops! Something went wrong."
 msgid "Open menu"
 msgstr "Open menu"
 
+#: apps/remix/app/routes/_recipient+/_layout.tsx
+msgid "Open Team Onboarding to review and confirm your letter of intent."
+msgstr "Open Team Onboarding to review and confirm your letter of intent."
+
 #: apps/remix/app/components/general/stack-avatars-with-tooltip.tsx
 msgid "Opened"
 msgstr "Opened"
@@ -13358,6 +13434,10 @@ msgstr "請簽署文件以繼續。"
 #: apps/remix/app/components/general/envelope-signing/envelope-signing-complete-dialog.tsx
 msgid "請聯繫管理員填入"
 msgstr "請聯繫管理員填入"
+
+#: packages/email/template-components/template-document-completed.tsx
+msgid "請開啟本郵件的 PDF 附件，查閱已簽署的文件。"
+msgstr "請開啟本郵件的 PDF 附件，查閱已簽署的文件。"
 
 #: packages/email/template-components/template-confirmation-email.tsx
 msgid "請點擊下方按鈕確認您的電子郵件地址："

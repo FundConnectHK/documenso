@@ -10,21 +10,22 @@ import { prisma } from '@documenso/prisma';
 
 import { getI18nInstance } from '../../../client-only/providers/i18n-server';
 import { NEXT_PUBLIC_WEBAPP_URL } from '../../../constants/app';
+import { TWO_FACTOR_EMAIL_EXPIRATION_MINUTES } from '../../../constants/signing-email-otp';
 import { AppError, AppErrorCode } from '../../../errors/app-error';
 import { DOCUMENT_AUDIT_LOG_TYPE } from '../../../types/document-audit-logs';
 import { createDocumentAuditLogData } from '../../../utils/document-audit-logs';
 import { unsafeBuildEnvelopeIdQuery } from '../../../utils/envelope';
 import { renderEmailWithI18N } from '../../../utils/render-email-with-i18n';
 import { getEmailContext } from '../../email/get-email-context';
-import { TWO_FACTOR_EMAIL_EXPIRATION_MINUTES } from './constants';
-import { generateTwoFactorTokenFromEmail } from './generate-2fa-token-from-email';
+import { issueSigningEmailChallenge } from './signing-email-challenge';
 
 export type Send2FATokenEmailOptions = {
   token: string;
   envelopeId: string;
+  ip: string;
 };
 
-export const send2FATokenEmail = async ({ token, envelopeId }: Send2FATokenEmailOptions) => {
+export const send2FATokenEmail = async ({ token, envelopeId, ip }: Send2FATokenEmailOptions) => {
   const envelope = await prisma.envelope.findFirst({
     where: {
       ...unsafeBuildEnvelopeIdQuery(
@@ -76,11 +77,6 @@ export const send2FATokenEmail = async ({ token, envelopeId }: Send2FATokenEmail
     });
   }
 
-  const twoFactorTokenToken = await generateTwoFactorTokenFromEmail({
-    envelopeId,
-    email: recipient.email,
-  });
-
   const { branding, emailLanguage, senderEmail, replyToEmail } = await getEmailContext({
     emailType: 'RECIPIENT',
     source: {
@@ -94,33 +90,41 @@ export const send2FATokenEmail = async ({ token, envelopeId }: Send2FATokenEmail
 
   const subject = i18n._(msg`Your two-factor authentication code`);
 
-  const template = createElement(AccessAuth2FAEmailTemplate, {
-    documentTitle: envelope.title,
-    userName: recipient.name,
-    userEmail: recipient.email,
-    code: twoFactorTokenToken,
-    expiresInMinutes: TWO_FACTOR_EMAIL_EXPIRATION_MINUTES,
-    assetBaseUrl: NEXT_PUBLIC_WEBAPP_URL(),
-  });
+  const { sent, expiresAt } = await issueSigningEmailChallenge({
+    recipient,
+    ip,
+    deliver: async (code) => {
+      const template = createElement(AccessAuth2FAEmailTemplate, {
+        documentTitle: envelope.title,
+        userName: recipient.name,
+        userEmail: recipient.email,
+        code,
+        expiresInMinutes: TWO_FACTOR_EMAIL_EXPIRATION_MINUTES,
+        assetBaseUrl: NEXT_PUBLIC_WEBAPP_URL(),
+      });
 
-  const [html, text] = await Promise.all([
-    renderEmailWithI18N(template, { lang: emailLanguage, branding }),
-    renderEmailWithI18N(template, { lang: emailLanguage, branding, plainText: true }),
-  ]);
+      const [html, text] = await Promise.all([
+        renderEmailWithI18N(template, { lang: emailLanguage, branding }),
+        renderEmailWithI18N(template, { lang: emailLanguage, branding, plainText: true }),
+      ]);
 
-  // Send email outside any transaction to avoid holding a connection
-  // open during network I/O.
-  await mailer.sendMail({
-    to: {
-      address: recipient.email,
-      name: recipient.name,
+      await mailer.sendMail({
+        to: {
+          address: recipient.email,
+          name: recipient.name,
+        },
+        from: senderEmail,
+        replyTo: replyToEmail,
+        subject,
+        html,
+        text,
+      });
     },
-    from: senderEmail,
-    replyTo: replyToEmail,
-    subject,
-    html,
-    text,
   });
+
+  if (!sent) {
+    return expiresAt;
+  }
 
   await prisma.documentAuditLog.create({
     data: createDocumentAuditLogData({
@@ -133,4 +137,6 @@ export const send2FATokenEmail = async ({ token, envelopeId }: Send2FATokenEmail
       },
     }),
   });
+
+  return expiresAt;
 };

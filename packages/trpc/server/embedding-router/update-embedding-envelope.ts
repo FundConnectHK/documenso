@@ -3,6 +3,7 @@ import pMap from 'p-map';
 import { match } from 'ts-pattern';
 
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
+import { assertSigningEnabled } from '@documenso/lib/server-only/document/onboarding-intent-signing';
 import { verifyEmbeddingPresignToken } from '@documenso/lib/server-only/embedding-presign/verify-embedding-presign-token';
 import { UNSAFE_createEnvelopeItems } from '@documenso/lib/server-only/envelope-item/create-envelope-items';
 import { UNSAFE_deleteEnvelopeItem } from '@documenso/lib/server-only/envelope-item/delete-envelope-item';
@@ -92,6 +93,9 @@ export const updateEmbeddingEnvelopeRoute = procedure
         message: 'Cannot modify completed envelope',
       });
     }
+
+    assertSigningEnabled(envelope.externalId);
+    assertSigningEnabled(data.externalId);
 
     // Step 1: Update the envelope items.
     const envelopeItemsToUpdate: EnvelopeItemUpdateOptions[] = [];

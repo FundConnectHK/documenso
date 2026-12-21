@@ -19,6 +19,7 @@ import { DocumentSigningAuthProvider } from '~/components/general/document-signi
 import { DocumentSigningProvider } from '~/components/general/document-signing/document-signing-provider';
 import { DocumentSigningRecipientProvider } from '~/components/general/document-signing/document-signing-recipient-provider';
 import { EnvelopeSigningProvider } from '~/components/general/document-signing/envelope-signing-provider';
+import { guardRetiredIntentTemplate } from '~/utils/retired-intent-signing.server';
 import { superLoaderJson, useSuperLoaderData } from '~/utils/super-json-loader';
 
 import type { Route } from './+types/direct.$token';
@@ -222,6 +223,7 @@ export async function loader(loaderArgs: Route.LoaderArgs) {
       envelope: {
         select: {
           internalVersion: true,
+          externalId: true,
         },
       },
     },
@@ -230,6 +232,8 @@ export async function loader(loaderArgs: Route.LoaderArgs) {
   if (!foundDirectLink) {
     throw new Response('Not Found', { status: 404 });
   }
+
+  guardRetiredIntentTemplate(foundDirectLink.envelope.externalId, loaderArgs.request);
 
   if (foundDirectLink.envelope.internalVersion === 2) {
     const payloadV2 = await handleV2Loader(loaderArgs);
@@ -303,7 +307,7 @@ const EmbedDirectTemplatePageV2 = ({
 }: {
   data: Awaited<ReturnType<typeof handleV2Loader>>;
 }) => {
-  const { token, user, envelopeForSigning, hidePoweredBy, allowEmbedSigningWhitelabel } = data;
+  const { user, envelopeForSigning, hidePoweredBy, allowEmbedSigningWhitelabel } = data;
 
   const { envelope, recipient } = envelopeForSigning;
 

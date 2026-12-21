@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import { NEXT_PUBLIC_WEBAPP_URL } from '@documenso/lib/constants/app';
 import { createEmbeddingPresignToken } from '@documenso/lib/server-only/embedding-presign/create-embedding-presign-token';
-import { createApiToken } from '@documenso/lib/server-only/public-api/create-api-token';
 import { prefixedId } from '@documenso/lib/universal/id';
 import {
   mapSecondaryIdToDocumentId,
@@ -20,6 +19,7 @@ import {
 import { seedBlankTemplate, seedDirectTemplate } from '@documenso/prisma/seed/templates';
 import { seedUser } from '@documenso/prisma/seed/users';
 
+import { createApiToken } from '../fixtures/api-token';
 import { apiSignin } from '../fixtures/authentication';
 
 const PDF_PAGE_SELECTOR = 'img[data-page-number]';

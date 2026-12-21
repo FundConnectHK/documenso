@@ -8,6 +8,7 @@ import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import pixelMatch from 'pixelmatch';
 import { PNG } from 'pngjs';
 
+import { ZEnvelopeFieldAndMetaSchema } from '@documenso/lib/types/field-meta';
 import { getEnvelopeItemPdfUrl } from '@documenso/lib/utils/envelope-download';
 import { prisma } from '@documenso/prisma';
 import { seedAlignmentTestDocument } from '@documenso/prisma/seed/initial-seed';
@@ -15,7 +16,6 @@ import { seedUser } from '@documenso/prisma/seed/users';
 
 import { NEXT_PUBLIC_WEBAPP_URL } from '../../../lib/constants/app';
 import { isBase64Image } from '../../../lib/constants/signatures';
-import { createApiToken } from '../../../lib/server-only/public-api/create-api-token';
 import { RecipientRole } from '../../../prisma/generated/types';
 import type {
   TCreateEnvelopePayload,
@@ -24,6 +24,7 @@ import type {
 import type { TDistributeEnvelopeRequest } from '../../../trpc/server/envelope-router/distribute-envelope.types';
 import { ALIGNMENT_TEST_FIELDS } from '../../constants/field-alignment-pdf';
 import { FIELD_META_TEST_FIELDS } from '../../constants/field-meta-pdf';
+import { createApiToken } from '../fixtures/api-token';
 import { apiSignin } from '../fixtures/authentication';
 
 const WEBAPP_BASE_URL = NEXT_PUBLIC_WEBAPP_URL();
@@ -79,24 +80,22 @@ test('field placement visual regression', async ({ page, request }, testInfo) =>
 
   const fieldMetaFields = FIELD_META_TEST_FIELDS.map((field) => ({
     identifier: 'field-meta',
-    type: field.type,
+    ...ZEnvelopeFieldAndMetaSchema.parse({ type: field.type, fieldMeta: field.fieldMeta }),
     page: field.page,
     positionX: field.positionX,
     positionY: field.positionY,
     width: field.width,
     height: field.height,
-    fieldMeta: field.fieldMeta,
   }));
 
   const alignmentFields = ALIGNMENT_TEST_FIELDS.map((field) => ({
     identifier: 'alignment-pdf',
-    type: field.type,
+    ...ZEnvelopeFieldAndMetaSchema.parse({ type: field.type, fieldMeta: field.fieldMeta }),
     page: field.page,
     positionX: field.positionX,
     positionY: field.positionY,
     width: field.width,
     height: field.height,
-    fieldMeta: field.fieldMeta,
   }));
 
   const createEnvelopePayload: TCreateEnvelopePayload = {

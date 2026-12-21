@@ -114,8 +114,7 @@ export const DocumentSigningCompleteDialog = ({
   const [showTwoFactorForm, setShowTwoFactorForm] = useState(false);
   const [twoFactorValidationError, setTwoFactorValidationError] = useState<string | null>(null);
 
-  const { derivedRecipientAccessAuth, requireEmailVerification } =
-    useRequiredDocumentSigningAuthContext();
+  const { derivedRecipientAccessAuth } = useRequiredDocumentSigningAuthContext();
 
   const { isNameLocked, isEmailLocked } = useEmbedSigningContext() || {};
 
@@ -140,10 +139,7 @@ export const DocumentSigningCompleteDialog = ({
     [fields, forceCompleteButton],
   );
 
-  const completionRequires2FA = useMemo(
-    () => requireEmailVerification || derivedRecipientAccessAuth.includes('TWO_FACTOR_AUTH'),
-    [derivedRecipientAccessAuth, requireEmailVerification],
-  );
+  const completionRequires2FA = derivedRecipientAccessAuth.includes('TWO_FACTOR_AUTH');
 
   const handleOpenChange = (open: boolean) => {
     if (form.formState.isSubmitting || !isComplete) {
@@ -186,6 +182,7 @@ export const DocumentSigningCompleteDialog = ({
           : undefined;
 
       await onSignatureComplete(nextSigner, data.accessAuthOptions, directRecipient);
+      setShowTwoFactorForm(false);
     } catch (error) {
       const err = AppError.parseError(error);
 
@@ -195,11 +192,17 @@ export const DocumentSigningCompleteDialog = ({
         return;
       }
 
-      if (AppErrorCode.TWO_FACTOR_AUTH_FAILED === err.code) {
-        // This was a 2FA validation failure - show the 2FA dialog again with error
+      if (
+        err.code === AppErrorCode.TWO_FACTOR_AUTH_FAILED ||
+        (data.accessAuthOptions && err.code === AppErrorCode.TOO_MANY_REQUESTS)
+      ) {
         form.setValue('accessAuthOptions', undefined);
 
-        setTwoFactorValidationError('Invalid verification code. Please try again.');
+        setTwoFactorValidationError(
+          err.code === AppErrorCode.TOO_MANY_REQUESTS
+            ? t`Too many attempts. Please wait a few minutes before trying again.`
+            : t`Invalid or expired verification code. Please try again or request a new code.`,
+        );
         setShowTwoFactorForm(true);
 
         return;
@@ -207,14 +210,13 @@ export const DocumentSigningCompleteDialog = ({
     }
   };
 
-  const onTwoFactorFormSubmit = (validatedAuthOptions: TRecipientAccessAuth) => {
+  const onTwoFactorFormSubmit = async (validatedAuthOptions: TRecipientAccessAuth) => {
     form.setValue('accessAuthOptions', validatedAuthOptions);
 
-    setShowTwoFactorForm(false);
     setTwoFactorValidationError(null);
 
-    // Now trigger the form submission with auth options
-    void form.handleSubmit(onFormSubmit)();
+    // Keep the code input mounted so correcting a typo never requests a new email.
+    await form.handleSubmit(onFormSubmit)();
   };
 
   const handleCompleteButtonClick = () => {
@@ -260,7 +262,7 @@ export const DocumentSigningCompleteDialog = ({
           <DialogTitle>
             <Trans>Are you sure?</Trans>
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription asChild>
             <div className="max-w-[50ch] text-muted-foreground">
               {match(recipient.role)
                 .with(RecipientRole.VIEWER, () => (
@@ -434,6 +436,7 @@ export const DocumentSigningCompleteDialog = ({
           <AccessAuth2FAForm
             token={recipient.token}
             error={twoFactorValidationError}
+            clearError={() => setTwoFactorValidationError(null)}
             onSubmit={onTwoFactorFormSubmit}
           />
         )}

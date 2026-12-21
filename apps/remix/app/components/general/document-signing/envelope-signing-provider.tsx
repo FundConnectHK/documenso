@@ -12,7 +12,6 @@ import { prop, sortBy } from 'remeda';
 
 import { isBase64Image } from '@documenso/lib/constants/signatures';
 import { DO_NOT_INVALIDATE_QUERY_ON_MUTATION } from '@documenso/lib/constants/trpc';
-import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
 import type { EnvelopeForSigningResponse } from '@documenso/lib/server-only/envelope/get-envelope-for-recipient-signing';
 import type { TRecipientActionAuth } from '@documenso/lib/types/document-auth';
 import {
@@ -25,7 +24,6 @@ import type { TSignEnvelopeFieldValue } from '@documenso/trpc/server/envelope-ro
 
 export type EnvelopeSigningContextValue = {
   isDirectTemplate: boolean;
-  isOnboardingIntent: boolean;
 
   fullName: string;
   setFullName: (_value: string) => void;
@@ -81,7 +79,6 @@ export interface EnvelopeSigningProviderProps {
   fullName?: string | null;
   email?: string | null;
   signature?: string | null;
-  isOnboardingIntent?: boolean;
   envelopeData: EnvelopeForSigningResponse;
   children: React.ReactNode;
 }
@@ -90,7 +87,6 @@ export const EnvelopeSigningProvider = ({
   fullName: initialFullName,
   email: initialEmail,
   signature: initialSignature,
-  isOnboardingIntent = false,
   envelopeData: initialEnvelopeData,
   children,
 }: EnvelopeSigningProviderProps) => {
@@ -298,11 +294,7 @@ export const EnvelopeSigningProvider = ({
     fieldValue: TSignEnvelopeFieldValue,
     authOptions?: TRecipientActionAuth,
   ) => {
-    if (isOnboardingIntent && fieldValue.type !== FieldType.SIGNATURE) {
-      throw new AppError(AppErrorCode.UNAUTHORIZED);
-    }
-
-    if (isDirectTemplate || isOnboardingIntent) {
+    if (isDirectTemplate) {
       return handleLocalFieldInsertion(fieldId, fieldValue);
     }
 
@@ -319,7 +311,7 @@ export const EnvelopeSigningProvider = ({
   const handleLocalFieldInsertion = (fieldId: number, fieldValue: TSignEnvelopeFieldValue) => {
     const foundField = recipient.fields.find((field) => field.id === fieldId);
 
-    if (!foundField || (isOnboardingIntent && foundField.type !== FieldType.SIGNATURE)) {
+    if (!foundField) {
       throw new Error('Not possible');
     }
 
@@ -376,7 +368,6 @@ export const EnvelopeSigningProvider = ({
     <EnvelopeSigningContext.Provider
       value={{
         isDirectTemplate,
-        isOnboardingIntent,
         fullName,
         setFullName,
         email,

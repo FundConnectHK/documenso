@@ -156,7 +156,9 @@ export const createOrganisationMemberInvites = async ({
   );
 
   if (sendEmailResultErrorList.length > 0) {
-    console.error(JSON.stringify(sendEmailResultErrorList));
+    console.error('Organisation invite delivery failed', {
+      count: sendEmailResultErrorList.length,
+    });
 
     throw new AppError('EmailDeliveryFailed', {
       message: 'Failed to send invite emails to one or more users.',

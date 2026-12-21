@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { viewedDocument } from '../../../server-only/document/viewed-document';
 import type { JobRunIO } from '../../client/_internal/job';
@@ -60,6 +60,7 @@ const formalExternalId = `service-core-formal-onboarding-v1-generic-123-${'a'.re
 const stopBeforeEmail = new Error('Stop before rendering or delivery');
 const envelope = {
   id: 'envelope_1',
+  teamId: 54,
   externalId,
   documentMeta: { distributionMethod: 'NONE', emailSettings: { recipientSigningRequest: false } },
   signingRevokedAt: null,
@@ -77,26 +78,83 @@ const io: JobRunIO = {
   logger: { debug: vi.fn(), error: vi.fn(), info: vi.fn(), log: vi.fn(), warn: vi.fn() },
 };
 const runInvitation = async (forceOnboardingInvite: boolean) =>
-  await run({ payload: { userId: 17, documentId: 23, recipientId: 29, forceOnboardingInvite }, io });
+  await run({
+    payload: { userId: 17, documentId: 23, recipientId: 29, forceOnboardingInvite },
+    io,
+  });
 
 describe('designated signer invitation delivery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_MODE', 'strict');
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_SENDERS', '{"54":[17]}');
     mocks.updateRecipient.mockReset();
     mocks.envelope.mockResolvedValue(envelope);
     mocks.recipient.mockResolvedValue(recipient);
     mocks.getEmailContext.mockRejectedValue(stopBeforeEmail);
   });
 
-  it.each([externalId, 'service-core-team-onboarding-intent-v1-123', 'service-core-team-onboarding-intent-v2-123'])(
-    'processes an invitation for %s with template email disabled',
-    async (id) => {
-      mocks.envelope.mockResolvedValue({ ...envelope, externalId: id });
-      await expect(runInvitation(true)).rejects.toBe(stopBeforeEmail);
-      expect(mocks.getEmailContext).toHaveBeenCalledOnce();
-      expect(mocks.sendMail).not.toHaveBeenCalled();
-    },
-  );
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('prevents an unrelated sender from mailing through the invitation worker', async () => {
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_SENDERS', '{"54":[21]}');
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_MODE', 'strict');
+    await expect(runInvitation(true)).rejects.toMatchObject({ statusCode: 403 });
+    expect(mocks.getEmailContext).not.toHaveBeenCalled();
+    expect(mocks.sendMail).not.toHaveBeenCalled();
+  });
+
+  it('ignores custom invitation subjects for an authorised team and sender', async () => {
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_SENDERS', '{"54":[17]}');
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_MODE', 'strict');
+    mocks.envelope.mockResolvedValue({
+      ...envelope,
+      externalId: null,
+      team: { name: 'Team' },
+      documentMeta: { subject: 'Unapproved subject', message: 'Unapproved message' },
+    });
+    mocks.getEmailContext.mockResolvedValue({ settings: {}, organisationType: 'PERSONAL' });
+    mocks.sendMail.mockResolvedValue(undefined);
+    await runInvitation(false);
+    expect(mocks.sendMail).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        subject: 'Sign',
+        to: expect.objectContaining({ address: recipient.email }),
+      }),
+    );
+  });
+
+  it.each([
+    { envelopeId: 'wrong' },
+    { documentDeletedAt: new Date() },
+    { signingStatus: 'REJECTED' },
+    { signingStatus: 'SIGNED' },
+  ])('rejects stale ordinary signing jobs for %o', async (changes) => {
+    mocks.envelope.mockResolvedValue({ ...envelope, externalId: null, documentMeta: {} });
+    mocks.recipient.mockResolvedValue({ ...recipient, ...changes });
+    await runInvitation(false);
+    expect(mocks.sendMail).not.toHaveBeenCalled();
+    expect(mocks.getEmailContext).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'service-core-team-onboarding-intent-v1-123',
+    'service-core-team-onboarding-intent-v2-123',
+  ])('drops queued and forced invitations for retired agreement %s', async (id) => {
+    mocks.envelope.mockResolvedValue({ ...envelope, externalId: id, documentMeta: {} });
+    await expect(runInvitation(false)).resolves.toBeUndefined();
+    await expect(runInvitation(true)).resolves.toBeUndefined();
+    expect(mocks.getEmailContext).not.toHaveBeenCalled();
+    expect(mocks.sendMail).not.toHaveBeenCalled();
+    expect(mocks.updateRecipient).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
+
+  it('processes a personal onboarding invitation with template email disabled', async () => {
+    await expect(runInvitation(true)).rejects.toBe(stopBeforeEmail);
+    expect(mocks.getEmailContext).toHaveBeenCalledOnce();
+    expect(mocks.sendMail).not.toHaveBeenCalled();
+  });
 
   it('leaves normal documents governed by their own template settings', async () => {
     await expect(runInvitation(false)).resolves.toBeUndefined();
@@ -124,11 +182,11 @@ describe('designated signer invitation delivery', () => {
 
   it.each([
     [externalId, 1],
-    ['service-core-team-onboarding-intent-v1-123', 1],
-    ['service-core-team-onboarding-intent-v2-123', 1],
     [formalExternalId, 1],
     [formalExternalId, 2],
   ])('delivers a queued invitation after opening %s as signer %i', async (id, signingOrder) => {
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_SENDERS', '{"54":[17]}');
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_MODE', 'strict');
     const signingEnvelope = {
       ...envelope,
       externalId: id,
@@ -176,6 +234,70 @@ describe('designated signer invitation delivery', () => {
 
     await runInvitation(true);
     expect(mocks.sendMail).toHaveBeenCalledOnce();
+  });
+
+  it('keeps ordinary sequential delivery retryable until the authorised mailer succeeds', async () => {
+    const sequential = {
+      ...envelope,
+      externalId: null,
+      status: 'PENDING',
+      documentMeta: { signingOrder: 'SEQUENTIAL', distributionMethod: 'EMAIL' },
+    };
+    const active = {
+      ...recipient,
+      id: 29,
+      name: 'Signer',
+      token: 'local-token',
+      signingOrder: 2,
+      readStatus: 'NOT_OPENED',
+      signingStatus: 'NOT_SIGNED',
+      envelope: sequential,
+    };
+    const previous = { ...active, id: 28, signingOrder: 1 };
+    mocks.recipient.mockResolvedValue(active);
+    mocks.envelope.mockResolvedValue(sequential);
+    mocks.viewedEnvelope.mockResolvedValue(sequential);
+    mocks.currentEnvelope.mockResolvedValue({
+      ...sequential,
+      recipients: [{ ...previous, id: 27, role: 'CC' }, previous, active],
+    });
+    mocks.getEmailContext.mockResolvedValue({ settings: {}, organisationType: 'PERSONAL' });
+    mocks.updateRecipient.mockImplementation(({ data }) => Object.assign(active, data));
+
+    await viewedDocument({ token: active.token });
+    expect(active).toMatchObject({ readStatus: 'OPENED', sendStatus: 'NOT_SENT' });
+    mocks.audit.mockClear();
+    await runInvitation(false);
+    expect(mocks.sendMail).not.toHaveBeenCalled();
+
+    previous.signingStatus = 'SIGNED';
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_SENDERS', '{"54":[21]}');
+    await expect(runInvitation(false)).rejects.toMatchObject({ statusCode: 403 });
+    expect(mocks.sendMail).not.toHaveBeenCalled();
+    expect(active.sendStatus).toBe('NOT_SENT');
+
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_SENDERS', '{"54":[17]}');
+    mocks.sendMail.mockRejectedValueOnce(new Error('mail unavailable'));
+    await expect(runInvitation(false)).rejects.toThrow('mail unavailable');
+    expect(active.sendStatus).toBe('NOT_SENT');
+    expect(mocks.audit).not.toHaveBeenCalled();
+
+    await runInvitation(false);
+    await runInvitation(false);
+    expect(active.sendStatus).toBe('SENT');
+    expect(mocks.sendMail).toHaveBeenCalledTimes(2);
+    expect(mocks.audit).toHaveBeenCalledExactlyOnceWith({
+      data: expect.objectContaining({ type: 'EMAIL_SENT' }),
+    });
+  });
+
+  it('does not claim delivery or record an email for an invalid manual address', async () => {
+    mocks.envelope.mockResolvedValue({ ...envelope, externalId: null, documentMeta: {} });
+    mocks.recipient.mockResolvedValue({ ...recipient, email: 'manual-signer' });
+    await runInvitation(false);
+    expect(mocks.sendMail).not.toHaveBeenCalled();
+    expect(mocks.updateRecipient).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
   });
 
   it('keeps ordinary hand-delivered documents marked as sent when opened', async () => {

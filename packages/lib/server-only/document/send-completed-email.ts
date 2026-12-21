@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 
 import { msg } from '@lingui/core/macro';
-import { DocumentSource, EnvelopeType } from '@prisma/client';
+import { DocumentSource, DocumentStatus, EnvelopeType } from '@prisma/client';
 
 import { mailer } from '@documenso/email/mailer';
 import { DocumentCompletedEmailTemplate } from '@documenso/email/templates/document-completed';
@@ -17,11 +17,14 @@ import { getFileServerSide } from '../../universal/upload/get-file.server';
 import { createDocumentAuditLogData } from '../../utils/document-audit-logs';
 import type { EnvelopeIdOptions } from '../../utils/envelope';
 import { unsafeBuildEnvelopeIdQuery } from '../../utils/envelope';
+import { getPdfFileName } from '../../utils/pdf-filename';
 import { isRecipientEmailValidForSending } from '../../utils/recipients';
 import { renderCustomEmailTemplate } from '../../utils/render-custom-email-template';
 import { renderEmailWithI18N } from '../../utils/render-email-with-i18n';
 import { formatDocumentsPath } from '../../utils/teams';
 import { getEmailContext } from '../email/get-email-context';
+import { assertSigningMail } from '../email/signing-mail-policy';
+import { getRecipientSignedPdfAccessState } from './recipient-signed-pdf-access';
 
 export interface SendDocumentOptions {
   id: EnvelopeIdOptions;
@@ -66,7 +69,16 @@ export const sendCompletedEmail = async ({ id, requestMetadata, io }: SendDocume
     throw new Error('Document not found');
   }
 
-  const isDirectTemplate = envelope?.source === DocumentSource.TEMPLATE_DIRECT_LINK;
+  if (
+    envelope.status !== DocumentStatus.COMPLETED ||
+    envelope.deletedAt ||
+    envelope.signingRevokedAt
+  ) {
+    return;
+  }
+
+  const { strict } = assertSigningMail({ type: 'team', teamId: envelope.teamId });
+  const isDirectTemplate = !strict && envelope.source === DocumentSource.TEMPLATE_DIRECT_LINK;
 
   if (envelope.recipients.length === 0) {
     throw new Error('Document has no recipients');
@@ -89,11 +101,10 @@ export const sendCompletedEmail = async ({ id, requestMetadata, io }: SendDocume
           const file = await getFileServerSide(envelopeItem.documentData);
 
           // Use the envelope title for version 1, and the item title for version 2.
-          const fileNameToUse =
-            envelope.internalVersion === 1 ? envelope.title : envelopeItem.title + '.pdf';
+          const title = envelope.internalVersion === 1 ? envelope.title : envelopeItem.title;
 
           return {
-            filename: fileNameToUse.endsWith('.pdf') ? fileNameToUse : fileNameToUse + '.pdf',
+            filename: getPdfFileName(title, 'attachment'),
             content: Buffer.from(file),
             contentType: 'application/pdf',
           };
@@ -105,7 +116,7 @@ export const sendCompletedEmail = async ({ id, requestMetadata, io }: SendDocume
   };
   // Avoid refetching PDFs on a retry that only needs to store an audit entry.
   let deliveryContext: ReturnType<typeof createDeliveryContext> | undefined;
-  const loadDeliveryContext = () => (deliveryContext ??= createDeliveryContext());
+  const loadDeliveryContext = async () => (deliveryContext ??= createDeliveryContext());
 
   const assetBaseUrl = NEXT_PUBLIC_WEBAPP_URL() || 'http://localhost:3000';
 
@@ -191,7 +202,9 @@ export const sendCompletedEmail = async ({ id, requestMetadata, io }: SendDocume
   }
 
   const recipientsToNotify = isDocumentCompletedEmailEnabled
-    ? envelope.recipients.filter((recipient) => isRecipientEmailValidForSending(recipient))
+    ? envelope.recipients.filter(
+        (recipient) => !recipient.documentDeletedAt && isRecipientEmailValidForSending(recipient),
+      )
     : [];
 
   for (const recipient of recipientsToNotify) {
@@ -204,7 +217,10 @@ export const sendCompletedEmail = async ({ id, requestMetadata, io }: SendDocume
         'document.name': envelope.title,
       };
 
-      const downloadLink = `${NEXT_PUBLIC_WEBAPP_URL()}/sign/${recipient.token}/complete`;
+      const downloadLink =
+        getRecipientSignedPdfAccessState(envelope, recipient) === 'downloadable'
+          ? `${NEXT_PUBLIC_WEBAPP_URL()}/sign/${recipient.token}/complete`
+          : null;
 
       const template = createElement(DocumentCompletedEmailTemplate, {
         documentName: envelope.title,

@@ -1,19 +1,16 @@
-import type { Duration } from 'luxon';
-import { DateTime } from 'luxon';
+import { z } from 'zod';
 
 import { prisma } from '@documenso/prisma';
 
-import { TEAM_MEMBER_ROLE_PERMISSIONS_MAP } from '../../constants/teams';
-// temporary choice for testing only
-import * as timeConstants from '../../constants/time';
+import {
+  API_TOKEN_EXPIRATIONS,
+  API_TOKEN_LIFETIME_DAYS,
+} from '../../constants/api-token-expiration';
+import { ONE_DAY } from '../../constants/time';
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import { alphaid } from '../../universal/id';
-import { buildTeamWhereQuery } from '../../utils/teams';
 import { hashString } from '../auth/hash';
-
-type TimeConstants = typeof timeConstants & {
-  [key: string]: number | Duration;
-};
+import { assertIntegrationAdmin } from './integration-access';
 
 type CreateApiTokenInput = {
   userId: number;
@@ -28,38 +25,29 @@ export const createApiToken = async ({
   tokenName,
   expiresIn,
 }: CreateApiTokenInput) => {
-  const apiToken = `api_${alphaid(16)}`;
+  await assertIntegrationAdmin({ teamId, userId });
 
-  const hashedToken = hashString(apiToken);
+  const lifetime = z.enum(API_TOKEN_EXPIRATIONS).safeParse(expiresIn);
 
-  const timeConstantsRecords: TimeConstants = timeConstants;
-
-  const team = await prisma.team.findFirst({
-    where: buildTeamWhereQuery({
-      teamId,
-      userId,
-      roles: TEAM_MEMBER_ROLE_PERMISSIONS_MAP['MANAGE_TEAM'],
-    }),
-  });
-
-  if (!team) {
-    throw new AppError(AppErrorCode.UNAUTHORIZED, {
-      message: 'You do not have permission to create a token for this team',
+  if (!lifetime.success) {
+    throw new AppError(AppErrorCode.INVALID_REQUEST, {
+      message: 'Choose a token lifetime of 1, 7, 30 or 90 days.',
     });
   }
+
+  const apiToken = `api_${alphaid(16)}`;
+  const expires = new Date(Date.now() + API_TOKEN_LIFETIME_DAYS[lifetime.data] * ONE_DAY);
 
   const storedToken = await prisma.apiToken.create({
     data: {
       name: tokenName,
-      token: hashedToken,
-      expires: expiresIn ? DateTime.now().plus(timeConstantsRecords[expiresIn]).toJSDate() : null,
+      token: hashString(apiToken),
+      expires,
       userId,
       teamId,
     },
+    select: { id: true },
   });
 
-  return {
-    id: storedToken.id,
-    token: apiToken,
-  };
+  return { id: storedToken.id, token: apiToken };
 };

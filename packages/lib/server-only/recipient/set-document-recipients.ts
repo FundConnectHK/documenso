@@ -92,15 +92,6 @@ export const setDocumentRecipients = async ({
     throw new Error('Document already complete');
   }
 
-  const { branding, emailLanguage, senderEmail, replyToEmail } = await getEmailContext({
-    emailType: 'RECIPIENT',
-    source: {
-      type: 'team',
-      teamId,
-    },
-    meta: envelope.documentMeta,
-  });
-
   const recipientsHaveActionAuth = recipients.some(
     (recipient) => recipient.actionAuth && recipient.actionAuth.length > 0,
   );
@@ -123,6 +114,25 @@ export const setDocumentRecipients = async ({
     (existingRecipient) =>
       !normalizedRecipients.find((recipient) => recipient.id === existingRecipient.id),
   );
+
+  const removalEnabled = extractDerivedDocumentEmailSettings(
+    envelope.documentMeta,
+  ).recipientRemoved;
+  const recipientsToNotify = removedRecipients.filter(
+    (recipient) =>
+      removalEnabled &&
+      recipient.sendStatus === SendStatus.SENT &&
+      recipient.role !== RecipientRole.CC &&
+      isRecipientEmailValidForSending(recipient),
+  );
+  const removalContext =
+    recipientsToNotify.length > 0
+      ? await getEmailContext({
+          emailType: 'RECIPIENT',
+          source: { type: 'team', teamId: envelope.teamId },
+          meta: envelope.documentMeta,
+        })
+      : null;
 
   const linkedRecipients = normalizedRecipients.map((recipient) => {
     const existing = existingRecipients.find(
@@ -289,23 +299,12 @@ export const setDocumentRecipients = async ({
         ),
       });
     });
+  }
 
-    const isRecipientRemovedEmailEnabled = extractDerivedDocumentEmailSettings(
-      envelope.documentMeta,
-    ).recipientRemoved;
-
-    // Send emails to deleted recipients who have emails.
+  if (removalContext) {
+    const { branding, emailLanguage, senderEmail, replyToEmail } = removalContext;
     await Promise.all(
-      removedRecipients.map(async (recipient) => {
-        if (
-          recipient.sendStatus !== SendStatus.SENT ||
-          recipient.role === RecipientRole.CC ||
-          !isRecipientRemovedEmailEnabled ||
-          !isRecipientEmailValidForSending(recipient)
-        ) {
-          return;
-        }
-
+      recipientsToNotify.map(async (recipient) => {
         const assetBaseUrl = NEXT_PUBLIC_WEBAPP_URL() || 'http://localhost:3000';
 
         const template = createElement(RecipientRemovedFromDocumentTemplate, {

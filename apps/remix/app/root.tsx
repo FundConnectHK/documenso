@@ -13,9 +13,7 @@ import { PreventFlashOnWrongTheme, ThemeProvider, useTheme } from 'remix-themes'
 
 import { getOptionalSession } from '@documenso/auth/server/lib/utils/get-session';
 import { SessionProvider } from '@documenso/lib/client-only/providers/session';
-import { APP_I18N_OPTIONS, type SupportedLanguageCodes } from '@documenso/lib/constants/i18n';
 import { createPublicEnv } from '@documenso/lib/utils/env';
-import { extractLocaleData } from '@documenso/lib/utils/i18n';
 import { TrpcProvider } from '@documenso/trpc/react';
 import { getOrganisationSession } from '@documenso/trpc/server/organisation-router/get-organisation-session';
 import { Toaster } from '@documenso/ui/primitives/toaster';
@@ -24,7 +22,7 @@ import { TooltipProvider } from '@documenso/ui/primitives/tooltip';
 import type { Route } from './+types/root';
 import stylesheet from './app.css?url';
 import { GenericErrorLayout } from './components/general/generic-error-layout';
-import { langCookie } from './storage/lang-cookie.server';
+import { langCookie, resolveRequestLanguage } from './storage/lang-cookie.server';
 import { themeSessionResolver } from './storage/theme-session.server';
 import { appMetaTags } from './utils/meta';
 
@@ -48,15 +46,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 
   const cookieHeader = request.headers.get('cookie') ?? '';
 
-  let lang: SupportedLanguageCodes = await langCookie.parse(cookieHeader);
-
-  // Force Chinese language for recipient pages (sign/complete)
-  const url = new URL(request.url);
-  if (url.pathname.includes('/sign/')) {
-    lang = 'zh';
-  } else if (!APP_I18N_OPTIONS.supportedLangs.includes(lang)) {
-    lang = extractLocaleData({ headers: request.headers }).lang;
-  }
+  const { lang, isSigningPage } = await resolveRequestLanguage(request);
 
   const disableAnimations = cookieHeader.includes('__disable_animations=true');
 
@@ -81,9 +71,7 @@ export async function loader({ request }: Route.LoaderArgs) {
       publicEnv: createPublicEnv(),
     },
     {
-      headers: {
-        'Set-Cookie': await langCookie.serialize(lang),
-      },
+      headers: isSigningPage ? undefined : { 'Set-Cookie': await langCookie.serialize(lang) },
     },
   );
 }
@@ -105,7 +93,7 @@ export function LayoutContent({ children }: { children: React.ReactNode }) {
   const [theme] = useTheme();
 
   return (
-    <html translate="no" lang={lang} data-theme={theme} className={theme ?? ''}>
+    <html translate="no" lang={lang} className={theme ?? ''}>
       <head>
         <meta charSet="utf-8" />
         <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />

@@ -25,6 +25,12 @@ const DEFAULT_CONCURRENCY = 10;
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_BACKOFF_DELAY = 1000;
 
+type JobData = {
+  name: string;
+  payload: unknown;
+  backgroundJobId?: string;
+};
+
 declare global {
   // eslint-disable-next-line no-var
   var __documenso_bullmq_provider__: BullMQJobProvider | undefined;
@@ -32,7 +38,7 @@ declare global {
 
 export class BullMQJobProvider extends BaseJobProvider {
   private _queue: Queue;
-  private _worker: Worker;
+  private _worker: Worker<JobData>;
   private _connection: IORedis;
   private _jobDefinitions: Record<string, JobDefinition> = {};
 
@@ -60,9 +66,9 @@ export class BullMQJobProvider extends BaseJobProvider {
 
     const concurrency = Number(env('NEXT_PRIVATE_BULLMQ_CONCURRENCY')) || DEFAULT_CONCURRENCY;
 
-    this._worker = new Worker(
+    this._worker = new Worker<JobData>(
       QUEUE_NAME,
-      async (job: Job) => {
+      async (job) => {
         await this.processJob(job);
       },
       {
@@ -72,12 +78,12 @@ export class BullMQJobProvider extends BaseJobProvider {
       },
     );
 
-    this._worker.on('failed', (job, error) => {
-      console.error(`[JOBS]: Job ${job?.name ?? 'unknown'} failed`, error);
+    this._worker.on('failed', (job) => {
+      console.error(`[JOBS]: Job ${job?.name ?? 'unknown'} failed`);
     });
 
-    this._worker.on('error', (error) => {
-      console.error('[JOBS]: Worker error', error);
+    this._worker.on('error', () => {
+      console.error('[JOBS]: Worker error');
     });
 
     console.log(`[JOBS]: BullMQ provider initialized (concurrency: ${concurrency})`);
@@ -128,8 +134,8 @@ export class BullMQJobProvider extends BaseJobProvider {
         .then(() => {
           console.log(`[JOBS]: Registered cron job ${definition.id} (${definition.trigger.cron})`);
         })
-        .catch((error) => {
-          console.error(`[JOBS]: Failed to register cron job ${definition.id}`, error);
+        .catch(() => {
+          console.error(`[JOBS]: Failed to register cron job ${definition.id}`);
         });
     }
   }
@@ -218,7 +224,7 @@ export class BullMQJobProvider extends BaseJobProvider {
     return app;
   }
 
-  private async processJob(job: Job) {
+  private async processJob(job: Job<JobData>) {
     const definitionId = job.name;
     const definition = this._jobDefinitions[definitionId];
 
@@ -232,17 +238,13 @@ export class BullMQJobProvider extends BaseJobProvider {
       return;
     }
 
-    const jobData = job.data as {
-      name: string;
-      payload: unknown;
-      backgroundJobId?: string;
-    };
+    const jobData = job.data;
 
     if (definition.trigger.schema) {
       const result = definition.trigger.schema.safeParse(jobData.payload);
 
       if (!result.success) {
-        console.error(`[JOBS]: Payload validation failed for ${definitionId}`, result.error);
+        console.error(`[JOBS]: Payload validation failed for ${definitionId}`);
         throw new Error(`Payload validation failed for ${definitionId}`);
       }
     }
@@ -265,7 +267,7 @@ export class BullMQJobProvider extends BaseJobProvider {
         .catch(() => null);
     }
 
-    console.log(`[JOBS]: Processing job ${definitionId} with payload`, jobData.payload);
+    console.log(`[JOBS]: Processing job ${definitionId} (${backgroundJobId ?? job.id})`);
 
     try {
       await definition.handler({
@@ -365,7 +367,7 @@ export class BullMQJobProvider extends BaseJobProvider {
             },
           });
 
-          console.log(`[JOBS:${task.id}] Task failed`, err);
+          console.error(`[JOBS:${task.id}] Task failed`);
 
           throw err;
         }

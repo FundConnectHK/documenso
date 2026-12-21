@@ -59,6 +59,6 @@ const recipientErrorCodeMap = {
   410: {
     subHeading: msg`410 Signing invitation unavailable`,
     heading: msg`This signing invitation is no longer available`,
-    message: msg`Open Team Onboarding and use the current signing invitation.`,
+    message: msg`Open Team Onboarding to review and confirm your letter of intent.`,
   },
 };

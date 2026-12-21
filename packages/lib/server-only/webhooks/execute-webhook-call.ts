@@ -1,26 +1,18 @@
-import type { Prisma } from '@prisma/client';
-
 import { fetchWithTimeout } from '../../utils/timeout';
 import { assertNotPrivateUrl } from './assert-webhook-url';
+import { assertWebhookDestination } from './webhook-destination';
 
 const WEBHOOK_TIMEOUT_MS = 10_000;
 
 export type WebhookCallResult = {
   success: boolean;
   responseCode: number;
-  responseBody: Prisma.InputJsonValue | Prisma.JsonNullValueInput;
-  responseHeaders: Record<string, string>;
-};
-
-const parseBody = (text: string): Prisma.InputJsonValue => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return text;
-  }
 };
 
 export const executeWebhookCall = async (options: {
+  teamId: number;
+  webhookId: string;
+  action: 'automatic' | 'manual';
   url: string;
   body: unknown;
   secret: string | null;
@@ -28,7 +20,8 @@ export const executeWebhookCall = async (options: {
   const { url, body, secret } = options;
 
   try {
-    await assertNotPrivateUrl(url);
+    const resolution = assertWebhookDestination(options);
+    await assertNotPrivateUrl(url, resolution);
 
     const response = await fetchWithTimeout(url, {
       method: 'POST',
@@ -41,20 +34,10 @@ export const executeWebhookCall = async (options: {
       },
     });
 
-    const text = await response.text();
-
-    return {
-      success: response.ok,
-      responseCode: response.status,
-      responseBody: parseBody(text),
-      responseHeaders: Object.fromEntries(response.headers.entries()),
-    };
-  } catch (err) {
-    return {
-      success: false,
-      responseCode: 0,
-      responseBody: err instanceof Error ? err.message : 'Unknown error',
-      responseHeaders: {},
-    };
+    // Never retain untrusted response bodies, cookies, or error messages.
+    await response.body?.cancel().catch(() => undefined);
+    return { success: response.ok, responseCode: response.status };
+  } catch {
+    return { success: false, responseCode: 0 };
   }
 };

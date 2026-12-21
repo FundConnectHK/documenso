@@ -1,4 +1,10 @@
-import { EnvelopeType, ReadStatus, SendStatus, WebhookTriggerEvents } from '@prisma/client';
+import {
+  DocumentSigningOrder,
+  EnvelopeType,
+  ReadStatus,
+  SendStatus,
+  WebhookTriggerEvents,
+} from '@prisma/client';
 
 import { ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '@documenso/lib/constants/onboarding';
 import { DOCUMENT_AUDIT_LOG_TYPE } from '@documenso/lib/types/document-audit-logs';
@@ -7,6 +13,7 @@ import { createDocumentAuditLogData } from '@documenso/lib/utils/document-audit-
 import { prisma } from '@documenso/prisma';
 
 import type { TDocumentAccessAuthTypes } from '../../types/document-auth';
+import { extractDerivedDocumentEmailSettings } from '../../types/document-email';
 import {
   ZWebhookDocumentSchema,
   mapEnvelopeToWebhookDocumentPayload,
@@ -31,7 +38,16 @@ export const viewedDocument = async ({
         type: EnvelopeType.DOCUMENT,
       },
     },
-    include: { envelope: { select: { externalId: true } } },
+    include: {
+      envelope: {
+        select: {
+          externalId: true,
+          documentMeta: {
+            select: { signingOrder: true, distributionMethod: true, emailSettings: true },
+          },
+        },
+      },
+    },
   });
 
   if (!recipient) {
@@ -62,7 +78,15 @@ export const viewedDocument = async ({
     return;
   }
 
-  const isOnboarding = ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(recipient.envelope.externalId ?? '');
+  const isOnboarding = ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(
+    recipient.envelope.externalId ?? '',
+  );
+
+  const meta = recipient.envelope.documentMeta;
+  const tracksInvitation =
+    isOnboarding ||
+    (meta?.signingOrder === DocumentSigningOrder.SEQUENTIAL &&
+      extractDerivedDocumentEmailSettings(meta).recipientSigningRequest);
 
   await prisma.$transaction(async (tx) => {
     await tx.recipient.update({
@@ -71,8 +95,8 @@ export const viewedDocument = async ({
       },
       data: {
         readStatus: ReadStatus.OPENED,
-        // Onboarding tracks invitation delivery independently of opening a direct link.
-        ...(!isOnboarding && { sendStatus: SendStatus.SENT }),
+        // Opening a shared link is independent of tracked invitation delivery.
+        ...(!tracksInvitation && { sendStatus: SendStatus.SENT }),
       },
     });
 

@@ -9,6 +9,7 @@ import { prisma } from '@documenso/prisma';
 
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import { type EnvelopeIdOptions, mapSecondaryIdToTemplateId } from '../../utils/envelope';
+import { assertSigningEnabled } from '../document/onboarding-intent-signing';
 import { getEnvelopeWhereInput } from '../envelope/get-envelope-by-id';
 
 export type CreateTemplateDirectLinkOptions = {
@@ -42,6 +43,8 @@ export const createTemplateDirectLink = async ({
   if (!envelope) {
     throw new AppError(AppErrorCode.NOT_FOUND, { message: 'Template not found' });
   }
+
+  assertSigningEnabled(envelope.externalId);
 
   if (envelope.directLink) {
     throw new AppError(AppErrorCode.ALREADY_EXISTS, { message: 'Direct template already exists' });

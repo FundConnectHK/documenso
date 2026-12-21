@@ -34,17 +34,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@documenso/ui/primitives/select';
-import { Switch } from '@documenso/ui/primitives/switch';
 import { useToast } from '@documenso/ui/primitives/use-toast';
 
 import { useCurrentTeam } from '~/providers/team';
 
 export const EXPIRATION_DATES = {
+  ONE_DAY: msg`1 day`,
   ONE_WEEK: msg`7 days`,
-  ONE_MONTH: msg`1 month`,
-  THREE_MONTHS: msg`3 months`,
-  SIX_MONTHS: msg`6 months`,
-  ONE_YEAR: msg`12 months`,
+  ONE_MONTH: msg`30 days`,
+  THREE_MONTHS: msg`90 days`,
 } as const;
 
 const ZCreateTokenFormSchema = ZCreateApiTokenRequestSchema.pick({
@@ -73,7 +71,6 @@ export const ApiTokenForm = ({ className, tokens }: ApiTokenFormProps) => {
   const { toast } = useToast();
 
   const [newlyCreatedToken, setNewlyCreatedToken] = useState<NewlyCreatedToken | null>();
-  const [noExpirationDate, setNoExpirationDate] = useState(false);
 
   const { mutateAsync: createTokenMutation } = trpc.apiToken.create.useMutation({
     onSuccess(data) {
@@ -85,7 +82,7 @@ export const ApiTokenForm = ({ className, tokens }: ApiTokenFormProps) => {
     resolver: zodResolver(ZCreateTokenFormSchema),
     defaultValues: {
       tokenName: '',
-      expirationDate: '',
+      expirationDate: 'ONE_MONTH',
     },
   });
 
@@ -115,7 +112,7 @@ export const ApiTokenForm = ({ className, tokens }: ApiTokenFormProps) => {
       await createTokenMutation({
         teamId: team.id,
         tokenName,
-        expirationDate: noExpirationDate ? null : expirationDate,
+        expirationDate,
       });
 
       toast({
@@ -146,6 +143,12 @@ export const ApiTokenForm = ({ className, tokens }: ApiTokenFormProps) => {
 
   return (
     <div className={cn(className)}>
+      <p className="text-sm text-muted-foreground">
+        <Trans>
+          Creating or revoking tokens requires an authorised team administrator who signed in with
+          two-factor authentication in the last 10 minutes.
+        </Trans>
+      </p>
       <Form {...form}>
         <form onSubmit={form.handleSubmit(onSubmit)}>
           <fieldset
@@ -191,7 +194,7 @@ export const ApiTokenForm = ({ className, tokens }: ApiTokenFormProps) => {
 
                     <div className="flex items-center gap-x-4">
                       <FormControl className="flex-1">
-                        <Select onValueChange={field.onChange} disabled={noExpirationDate}>
+                        <Select onValueChange={field.onChange} value={field.value}>
                           <SelectTrigger className="w-full">
                             <SelectValue placeholder={_(msg`Choose...`)} />
                           </SelectTrigger>
@@ -210,19 +213,6 @@ export const ApiTokenForm = ({ className, tokens }: ApiTokenFormProps) => {
                   </FormItem>
                 )}
               />
-
-              <div>
-                <FormLabel className="mt-2 text-muted-foreground">
-                  <Trans>Never expire</Trans>
-                </FormLabel>
-                <div className="block md:py-1.5">
-                  <Switch
-                    className="mt-2 bg-background"
-                    checked={noExpirationDate}
-                    onCheckedChange={setNoExpirationDate}
-                  />
-                </div>
-              </div>
             </div>
 
             <Button

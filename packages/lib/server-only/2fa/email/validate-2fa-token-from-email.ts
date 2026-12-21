@@ -1,37 +1,43 @@
-import { generateHOTP } from 'oslo/otp';
+import { timingSafeEqual } from 'node:crypto';
 
-import { generateTwoFactorCredentialsFromEmail } from './generate-2fa-credentials-from-email';
+import { SIGNING_EMAIL_MAX_FAILURES } from './constants';
+import type { SigningEmailRecipient } from './generate-2fa-credentials-from-email';
+import { generateTwoFactorTokenFromEmail } from './generate-2fa-token-from-email';
+import { withSigningEmailChallenge } from './signing-email-challenge';
 
 export type ValidateTwoFactorTokenFromEmailOptions = {
-  envelopeId: string;
-  email: string;
+  recipient: SigningEmailRecipient;
   code: string;
-  period?: number;
-  window?: number;
 };
 
 export const validateTwoFactorTokenFromEmail = async ({
-  envelopeId,
-  email,
+  recipient,
   code,
-  period = 30_000,
-  window = 1,
 }: ValidateTwoFactorTokenFromEmailOptions) => {
-  const { secret } = generateTwoFactorCredentialsFromEmail({ email, envelopeId });
-
-  let now = Date.now();
-
-  for (let i = 0; i < window; i++) {
-    const counter = Math.floor(now / period);
-
-    const hotp = await generateHOTP(secret, counter);
-
-    if (code === hotp) {
-      return true;
-    }
-
-    now -= period;
+  if (!/^\d{6}$/.test(code)) {
+    return false;
   }
 
-  return false;
+  return withSigningEmailChallenge(recipient, async ({ tx, active, secret }) => {
+    const [latest] = active;
+    if (!latest || latest.count >= SIGNING_EMAIL_MAX_FAILURES) {
+      return false;
+    }
+
+    for (const challenge of active) {
+      const expected = await generateTwoFactorTokenFromEmail(secret, challenge.bucket);
+      if (timingSafeEqual(Buffer.from(code), Buffer.from(expected))) {
+        // Reject delayed older emails without charging the newly issued code.
+        return challenge === latest;
+      }
+    }
+
+    const { key, action, bucket } = latest;
+    await tx.rateLimit.update({
+      where: { key_action_bucket: { key, action, bucket } },
+      data: { count: { increment: 1 } },
+    });
+
+    return false;
+  });
 };

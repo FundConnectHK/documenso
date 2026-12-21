@@ -19,7 +19,8 @@ type IsRecipientAuthorizedOptions = {
   // !: Probably find a better name than 'ACCESS_2FA' if requirements change.
   type: 'ACCESS' | 'ACCESS_2FA' | 'ACTION';
   documentAuthOptions: Envelope['authOptions'];
-  recipient: Pick<Recipient, 'authOptions' | 'email' | 'envelopeId'>;
+  recipient: Pick<Recipient, 'authOptions' | 'email' | 'envelopeId'> &
+    Partial<Pick<Recipient, 'id' | 'token'>>;
 
   /**
    * The ID of the user who initiated the request.
@@ -126,11 +127,13 @@ export const isRecipientAuthorized = async ({
       }
 
       if (type === 'ACCESS_2FA' && method === 'email') {
+        if (!recipient.id || !recipient.token) {
+          return false;
+        }
+
         return await validateTwoFactorTokenFromEmail({
-          envelopeId: recipient.envelopeId,
-          email: recipient.email,
+          recipient: { ...recipient, id: recipient.id, token: recipient.token },
           code: token,
-          window: 10, // 5 minutes worth of tokens
         });
       }
 

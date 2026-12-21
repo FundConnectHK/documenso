@@ -2,6 +2,7 @@ import { EnvelopeType } from '@prisma/client';
 
 import { getServerLimits } from '@documenso/ee/server-only/limits/server';
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
+import { assertSigningEnabled } from '@documenso/lib/server-only/document/onboarding-intent-signing';
 import { createEnvelope } from '@documenso/lib/server-only/envelope/create-envelope';
 import { insertFormValuesInPdf } from '@documenso/lib/server-only/pdf/insert-form-values-in-pdf';
 import { putNormalizedPdfFileServerSide } from '@documenso/lib/universal/upload/put-file.server';
@@ -35,6 +36,8 @@ export const createDocumentRoute = authenticatedProcedure
       formValues,
       attachments,
     } = payload;
+
+    assertSigningEnabled(externalId);
 
     let pdf = Buffer.from(await file.arrayBuffer());
 

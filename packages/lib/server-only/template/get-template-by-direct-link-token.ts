@@ -4,6 +4,7 @@ import { prisma } from '@documenso/prisma';
 
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import { mapSecondaryIdToTemplateId } from '../../utils/envelope';
+import { assertSigningEnabled } from '../document/onboarding-intent-signing';
 
 export interface GetTemplateByDirectLinkTokenOptions {
   token: string;
@@ -44,6 +45,8 @@ export const getTemplateByDirectLinkToken = async ({
   if (!directLink || !firstDocumentData) {
     throw new AppError(AppErrorCode.NOT_FOUND);
   }
+
+  assertSigningEnabled(envelope.externalId);
 
   const recipientsWithMappedFields = envelope.recipients.map((recipient) => ({
     ...recipient,

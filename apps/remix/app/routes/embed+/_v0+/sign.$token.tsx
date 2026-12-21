@@ -1,5 +1,5 @@
 import { RecipientRole } from '@prisma/client';
-import { data, redirect } from 'react-router';
+import { data } from 'react-router';
 import { match } from 'ts-pattern';
 
 import { getOptionalSession } from '@documenso/auth/server/lib/utils/get-session';
@@ -7,7 +7,6 @@ import { EnvelopeRenderProvider } from '@documenso/lib/client-only/providers/env
 import { IS_BILLING_ENABLED } from '@documenso/lib/constants/app';
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
 import { getDocumentAndSenderByToken } from '@documenso/lib/server-only/document/get-document-by-token';
-import { getOnboardingIntentSigningMode } from '@documenso/lib/server-only/document/onboarding-intent-signing';
 import { viewedDocument } from '@documenso/lib/server-only/document/viewed-document';
 import { getEnvelopeForRecipientSigning } from '@documenso/lib/server-only/envelope/get-envelope-for-recipient-signing';
 import { getEnvelopeRequiredAccessData } from '@documenso/lib/server-only/envelope/get-envelope-required-access-data';
@@ -28,6 +27,7 @@ import { EmbedSignDocumentV2ClientPage } from '~/components/embed/embed-document
 import { DocumentSigningAuthProvider } from '~/components/general/document-signing/document-signing-auth-provider';
 import { DocumentSigningProvider } from '~/components/general/document-signing/document-signing-provider';
 import { EnvelopeSigningProvider } from '~/components/general/document-signing/envelope-signing-provider';
+import { guardRetiredIntentSigning } from '~/utils/retired-intent-signing.server';
 import { superLoaderJson, useSuperLoaderData } from '~/utils/super-json-loader';
 
 import { getOptionalLoaderContext } from '../../../../server/utils/get-loader-session';
@@ -297,6 +297,7 @@ export async function loader(loaderArgs: Route.LoaderArgs) {
       token,
     },
     select: {
+      signingStatus: true,
       envelope: {
         select: {
           internalVersion: true,
@@ -310,9 +311,11 @@ export async function loader(loaderArgs: Route.LoaderArgs) {
     throw new Response('Not Found', { status: 404 });
   }
 
-  if (getOnboardingIntentSigningMode(foundRecipient.envelope.externalId) !== null) {
-    throw redirect(`/sign/${token}`);
-  }
+  guardRetiredIntentSigning({
+    externalId: foundRecipient.envelope.externalId,
+    signingStatus: foundRecipient.signingStatus,
+    token,
+  });
 
   if (foundRecipient.envelope.internalVersion === 2) {
     const payloadV2 = await handleV2Loader(loaderArgs);

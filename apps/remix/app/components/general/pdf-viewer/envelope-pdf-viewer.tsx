@@ -22,6 +22,9 @@ export type EnvelopePdfViewerProps = {
 export const EnvelopePdfViewer = ({
   errorMessage,
   className,
+  customPageRenderer,
+  onDocumentLoad,
+  scrollParentRef,
   ...props
 }: EnvelopePdfViewerProps) => {
   const { t } = useLingui();
@@ -91,6 +94,9 @@ export const EnvelopePdfViewer = ({
       key={`${currentEnvelopeItem.envelopeId}-${currentEnvelopeItem.id}`}
       {...props}
       className={cn('h-full w-full max-w-[800px]', className)}
+      customPageRenderer={customPageRenderer}
+      onDocumentLoad={onDocumentLoad}
+      scrollParentRef={scrollParentRef}
       data={data}
     />
   );

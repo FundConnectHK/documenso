@@ -21,16 +21,9 @@ export const ZFindWebhookCallsResponseSchema = ZFindResultResponse.extend({
     status: true,
     event: true,
     id: true,
-    url: true,
     responseCode: true,
     createdAt: true,
-  })
-    .extend({
-      requestBody: z.unknown(),
-      responseHeaders: z.unknown().nullable(),
-      responseBody: z.unknown().nullable(),
-    })
-    .array(),
+  }).array(),
 });
 
 export type TFindWebhookCallsRequest = z.infer<typeof ZFindWebhookCallsRequestSchema>;

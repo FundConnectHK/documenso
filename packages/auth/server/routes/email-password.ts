@@ -1,21 +1,21 @@
 import { sValidator } from '@hono/standard-validator';
 import { compare } from '@node-rs/bcrypt';
 import { UserSecurityAuditLogType } from '@prisma/client';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { DateTime } from 'luxon';
 import { z } from 'zod';
 
 import { isEmailDomainAllowedForSignup } from '@documenso/lib/constants/auth';
 import { EMAIL_VERIFICATION_STATE } from '@documenso/lib/constants/email';
-import { AppError } from '@documenso/lib/errors/app-error';
+import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
 import { jobsClient } from '@documenso/lib/jobs/client';
 import { disableTwoFactorAuthentication } from '@documenso/lib/server-only/2fa/disable-2fa';
 import { enableTwoFactorAuthentication } from '@documenso/lib/server-only/2fa/enable-2fa';
-import { isTwoFactorAuthenticationEnabled } from '@documenso/lib/server-only/2fa/is-2fa-availble';
 import { setupTwoFactorAuthentication } from '@documenso/lib/server-only/2fa/setup-2fa';
 import { validateTwoFactorAuthentication } from '@documenso/lib/server-only/2fa/validate-2fa';
 import { viewBackupCodes } from '@documenso/lib/server-only/2fa/view-backup-codes';
+import { verifyLoginFactor } from '@documenso/lib/server-only/rate-limit/login-factor';
+import type { RateLimitCheckResult } from '@documenso/lib/server-only/rate-limit/rate-limit';
 import { rateLimitResponse } from '@documenso/lib/server-only/rate-limit/rate-limit-middleware';
 import {
   forgotPasswordRateLimit,
@@ -53,6 +53,12 @@ import {
   ZVerifyEmailSchema,
 } from '../types/email-password';
 
+const enforceLoginLimit = (c: Context<HonoAuthContext>, limit?: RateLimitCheckResult) => {
+  if (limit && rateLimitResponse(c, limit)) {
+    throw new AppError(AppErrorCode.TOO_MANY_REQUESTS, { statusCode: 429 });
+  }
+};
+
 export const emailPasswordRoute = new Hono<HonoAuthContext>()
   /**
    * Authorize endpoint.
@@ -60,20 +66,15 @@ export const emailPasswordRoute = new Hono<HonoAuthContext>()
   .post('/authorize', sValidator('json', ZSignInSchema), async (c) => {
     const requestMetadata = c.get('requestMetadata');
 
-    const { email, password, totpCode, backupCode, csrfToken } = c.req.valid('json');
+    const { email: inputEmail, password, totpCode, backupCode, csrfToken } = c.req.valid('json');
+    const email = inputEmail.trim().toLowerCase();
 
     const loginLimitResult = await loginRateLimit.check({
       ip: requestMetadata.ipAddress ?? 'unknown',
       identifier: email,
     });
 
-    const loginLimited = rateLimitResponse(c, loginLimitResult);
-
-    if (loginLimited) {
-      throw new HTTPException(429, {
-        res: loginLimited,
-      });
-    }
+    enforceLoginLimit(c, loginLimitResult);
 
     const csrfCookieToken = await getCsrfCookie(c);
 
@@ -84,52 +85,52 @@ export const emailPasswordRoute = new Hono<HonoAuthContext>()
       });
     }
 
-    if (
-      email.toLowerCase() === legacyServiceAccountEmail() ||
-      email.toLowerCase() === deletedServiceAccountEmail()
-    ) {
+    if (email === legacyServiceAccountEmail() || email === deletedServiceAccountEmail()) {
       return c.text('FORBIDDEN', 403);
     }
 
-    const user = await prisma.user.findFirst({
-      where: {
-        email: email.toLowerCase(),
-      },
+    const user = await prisma.user.findFirst({ where: { email } });
+    const passwordCheck = await verifyLoginFactor({
+      email,
+      factor: 'password',
+      verify: async () => (user?.password ? compare(password, user.password) : false),
     });
 
-    if (!user || !user.password) {
-      throw new AppError(AuthenticationErrorCode.InvalidCredentials, {
-        message: 'Invalid email or password',
-      });
-    }
+    enforceLoginLimit(c, passwordCheck.limit);
 
-    const isPasswordsSame = await compare(password, user.password);
-
-    if (!isPasswordsSame) {
-      await prisma.userSecurityAuditLog.create({
-        data: {
-          userId: user.id,
-          ipAddress: requestMetadata.ipAddress,
-          userAgent: requestMetadata.userAgent,
-          type: UserSecurityAuditLogType.SIGN_IN_FAIL,
-        },
-      });
+    if (!user || !passwordCheck.valid) {
+      if (user?.password) {
+        await prisma.userSecurityAuditLog.create({
+          data: {
+            userId: user.id,
+            ipAddress: requestMetadata.ipAddress,
+            userAgent: requestMetadata.userAgent,
+            type: UserSecurityAuditLogType.SIGN_IN_FAIL,
+          },
+        });
+      }
 
       throw new AppError(AuthenticationErrorCode.InvalidCredentials, {
         message: 'Invalid email or password',
       });
     }
 
-    const is2faEnabled = isTwoFactorAuthenticationEnabled({ user });
+    const is2faEnabled = user.twoFactorEnabled;
 
     if (is2faEnabled) {
-      const isValid = await validateTwoFactorAuthentication({
-        backupCode,
-        totpCode,
-        user,
+      if (!totpCode && !backupCode) {
+        throw new AppError('TWO_FACTOR_MISSING_CREDENTIALS', { statusCode: 401 });
+      }
+
+      const mfaCheck = await verifyLoginFactor({
+        email,
+        factor: 'mfa',
+        verify: async () => validateTwoFactorAuthentication({ backupCode, totpCode, user }),
       });
 
-      if (!isValid) {
+      enforceLoginLimit(c, mfaCheck.limit);
+
+      if (!mfaCheck.valid) {
         await prisma.userSecurityAuditLog.create({
           data: {
             userId: user.id,
@@ -139,31 +140,8 @@ export const emailPasswordRoute = new Hono<HonoAuthContext>()
           },
         });
 
-        throw new AppError(AuthenticationErrorCode.InvalidTwoFactorCode);
+        throw new AppError(AuthenticationErrorCode.InvalidTwoFactorCode, { statusCode: 401 });
       }
-    }
-
-    if (!user.emailVerified) {
-      const mostRecentToken = await getMostRecentEmailVerificationToken({
-        userId: user.id,
-      });
-
-      if (
-        !mostRecentToken ||
-        mostRecentToken.expires.valueOf() <= Date.now() ||
-        DateTime.fromJSDate(mostRecentToken.createdAt).diffNow('minutes').minutes > -5
-      ) {
-        await jobsClient.triggerJob({
-          name: 'send.signup.confirmation.email',
-          payload: {
-            email: user.email,
-          },
-        });
-      }
-
-      throw new AppError('UNVERIFIED_EMAIL', {
-        message: 'Unverified email',
-      });
     }
 
     if (user.disabled) {
@@ -172,7 +150,40 @@ export const emailPasswordRoute = new Hono<HonoAuthContext>()
       });
     }
 
-    await onAuthorize({ userId: user.id }, c);
+    if (!user.emailVerified) {
+      const latest = await getMostRecentEmailVerificationToken({ userId: user.id });
+      const now = Date.now();
+      if (
+        !latest ||
+        latest.expires.getTime() <= now ||
+        now - latest.createdAt.getTime() >= 5 * 60_000
+      ) {
+        // Automatic and manual confirmation emails share one budget.
+        const budget = await resendVerifyEmailRateLimit.check({
+          ip: requestMetadata.ipAddress ?? 'unknown',
+          identifier: email,
+        });
+        if (!budget.isLimited) {
+          await jobsClient.triggerJob({
+            name: 'send.signup.confirmation.email',
+            payload: { email: user.email },
+          });
+        }
+      }
+
+      throw new AppError('UNVERIFIED_EMAIL', {
+        message: 'Unverified email',
+      });
+    }
+
+    await onAuthorize(
+      {
+        userId: user.id,
+        verifiedTwoFactor: is2faEnabled,
+        ...(is2faEnabled && !totpCode && backupCode ? { backupCode } : {}),
+      },
+      c,
+    );
 
     return c.text('', 201);
   })
@@ -208,10 +219,7 @@ export const emailPasswordRoute = new Hono<HonoAuthContext>()
       });
     }
 
-    const user = await createUser({ name, email, password, signature }).catch((err) => {
-      console.error(err);
-      throw err;
-    });
+    const user = await createUser({ name, email, password, signature });
 
     await jobsClient.triggerJob({
       name: 'send.signup.confirmation.email',
@@ -301,7 +309,7 @@ export const emailPasswordRoute = new Hono<HonoAuthContext>()
   .post('/resend-verify-email', sValidator('json', ZResendVerifyEmailSchema), async (c) => {
     const requestMetadata = c.get('requestMetadata');
 
-    const { email } = c.req.valid('json');
+    const email = c.req.valid('json').email.trim().toLowerCase();
 
     const resendLimitResult = await resendVerifyEmailRateLimit.check({
       ip: requestMetadata.ipAddress ?? 'unknown',
@@ -331,7 +339,7 @@ export const emailPasswordRoute = new Hono<HonoAuthContext>()
   .post('/forgot-password', sValidator('json', ZForgotPasswordSchema), async (c) => {
     const requestMetadata = c.get('requestMetadata');
 
-    const { email } = c.req.valid('json');
+    const email = c.req.valid('json').email.trim().toLowerCase();
 
     const forgotLimitResult = await forgotPasswordRateLimit.check({
       ip: requestMetadata.ipAddress ?? 'unknown',

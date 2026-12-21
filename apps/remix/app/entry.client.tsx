@@ -12,7 +12,7 @@ import { dynamicActivate } from '@documenso/lib/utils/i18n';
 
 import './polyfills/promise-with-resolvers';
 
-function PosthogInit() {
+function ClientApp() {
   const postHogConfig = extractPostHogConfig();
 
   useEffect(() => {
@@ -24,7 +24,11 @@ function PosthogInit() {
     }
   }, []);
 
-  return null;
+  return (
+    <I18nProvider i18n={i18n}>
+      <HydratedRouter />
+    </I18nProvider>
+  );
 }
 
 async function main() {
@@ -36,11 +40,7 @@ async function main() {
     hydrateRoot(
       document,
       <StrictMode>
-        <I18nProvider i18n={i18n}>
-          <HydratedRouter />
-        </I18nProvider>
-
-        <PosthogInit />
+        <ClientApp />
       </StrictMode>,
     );
   });
