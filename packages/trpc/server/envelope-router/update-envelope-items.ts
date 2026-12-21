@@ -4,6 +4,7 @@ import {
   canEnvelopeItemsBeModified,
   getEnvelopeItemPermissions,
 } from '@documenso/lib/utils/envelope';
+import { sanitizeRichText } from '@documenso/lib/utils/rich-text';
 import { prisma } from '@documenso/prisma';
 
 import { authenticatedProcedure } from '../trpc';
@@ -80,10 +81,8 @@ export const updateEnvelopeItemsRoute = authenticatedProcedure
       });
     }
 
-    // Check that the items belong to the envelope.
-    const itemsBelongToEnvelope = data.every((item) =>
-      envelope.envelopeItems.some(({ id }) => item.envelopeItemId === id),
-    );
+    const itemsById = new Map(envelope.envelopeItems.map((item) => [item.id, item]));
+    const itemsBelongToEnvelope = data.every(({ envelopeItemId }) => itemsById.has(envelopeItemId));
 
     if (!itemsBelongToEnvelope) {
       throw new AppError(AppErrorCode.INVALID_REQUEST, {
@@ -117,8 +116,12 @@ export const updateEnvelopeItemsRoute = authenticatedProcedure
             updateData.title = title;
           }
 
-          if (richTextContent !== undefined) {
-            updateData.richTextContent = richTextContent || null;
+          // Reordering or editing a different item can submit an unchanged contract.
+          if (
+            richTextContent !== undefined &&
+            richTextContent !== itemsById.get(envelopeItemId)?.richTextContent
+          ) {
+            updateData.richTextContent = sanitizeRichText(richTextContent) || null;
           }
 
           if (richTextSignatureFieldId !== undefined) {

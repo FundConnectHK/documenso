@@ -93,13 +93,17 @@ const workspacePreviewPaths = [
   '/envelope/envelope_1/envelopeItem/item_1',
   '/envelope/envelope_1/envelopeItem/item_1/dataId/data_1/current/item.pdf',
 ];
-const resourceRequest = async (itemId: string) =>
-  await downloadRecipientFile({
+const resourceRequest = async (itemId: string) => {
+  const url = new URL(`http://localhost/sign/test-recipient/download/${itemId}`);
+
+  return await downloadRecipientFile({
     params: { token: recipient.token, itemId },
-    request: new Request(`http://localhost/sign/test-recipient/download/${itemId}`),
+    request: new Request(url),
+    url,
     context: {},
-    unstable_pattern: '/sign/:token/download/:itemId',
+    pattern: '/sign/:token/download/:itemId',
   });
+};
 
 beforeEach(() => {
   vi.resetAllMocks();

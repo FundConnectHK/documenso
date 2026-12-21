@@ -64,6 +64,7 @@ import {
 import type { EnvelopeIdOptions } from '../../utils/envelope';
 import { mapSecondaryIdToTemplateId } from '../../utils/envelope';
 import { toCheckboxCustomText, toRadioCustomText } from '../../utils/fields';
+import { fillRichTextTemplate, sanitizeRichText } from '../../utils/rich-text';
 import { buildTeamWhereQuery } from '../../utils/teams';
 import { assertSigningEnabled } from '../document/onboarding-intent-signing';
 import { getEnvelopeWhereInput } from '../envelope/get-envelope-by-id';
@@ -561,7 +562,7 @@ export const createDocumentFromTemplate = async ({
           title: titleToUse.endsWith('.pdf') ? titleToUse.slice(0, -4) : titleToUse,
           documentDataId: newDocumentData.id,
           order: item.order !== undefined ? item.order : i + 1,
-          richTextContent: item.richTextContent,
+          richTextContent: item.richTextContent ? sanitizeRichText(item.richTextContent) : null,
           richTextSignatureFieldId: null,
           signingViewMode: item.signingViewMode,
         };
@@ -904,24 +905,6 @@ export const createDocumentFromTemplate = async ({
       }
     });
 
-    const processRichTextPlaceholders = (content: string | null): string | null => {
-      if (!content) {
-        return content;
-      }
-      return content.replace(/\{\{field:(\d+)(?::(\d+))?\}\}/g, (_, oldId, optionIndex) => {
-        const oldIdNum = Number(oldId);
-        const displayValue = oldFieldIdToDisplayValueMap[oldIdNum];
-        if (displayValue !== undefined) {
-          return displayValue;
-        }
-        const newId = oldFieldIdToNewFieldIdMap[oldIdNum];
-        const idToUse = newId !== undefined ? newId : oldIdNum;
-        return optionIndex !== undefined
-          ? `{{field:${idToUse}:${optionIndex}}}`
-          : `{{field:${idToUse}}}`;
-      });
-    };
-
     const createdEnvelopeItems = await tx.envelopeItem.findMany({
       where: { envelopeId: envelope.id },
       select: { id: true },
@@ -932,7 +915,11 @@ export const createDocumentFromTemplate = async ({
         ? createdEnvelopeItems.find((c) => c.id === newEnvelopeItemId)
         : undefined;
       if (templateItem?.richTextContent && createdItem) {
-        const processed = processRichTextPlaceholders(templateItem.richTextContent);
+        const processed = fillRichTextTemplate(
+          templateItem.richTextContent,
+          oldFieldIdToNewFieldIdMap,
+          oldFieldIdToDisplayValueMap,
+        );
         if (processed !== templateItem.richTextContent) {
           await tx.envelopeItem.update({
             where: { id: createdItem.id },
