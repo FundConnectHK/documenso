@@ -5,6 +5,7 @@ import { match } from 'ts-pattern';
 import { getServerLimits } from '@documenso/ee/server-only/limits/server';
 import { NEXT_PUBLIC_WEBAPP_URL } from '@documenso/lib/constants/app';
 import { DATE_FORMATS, DEFAULT_DOCUMENT_DATE_FORMAT } from '@documenso/lib/constants/date-formats';
+import { ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN } from '@documenso/lib/constants/onboarding';
 import '@documenso/lib/constants/time-zones';
 import { DEFAULT_DOCUMENT_TIME_ZONE, TIME_ZONES } from '@documenso/lib/constants/time-zones';
 import { AppError } from '@documenso/lib/errors/app-error';
@@ -354,6 +355,13 @@ export const ApiContractV1Implementation = tsr.router(ApiContractV1, {
   createDocument: authenticatedMiddleware(async (args, user, team, { metadata }) => {
     const { body } = args;
 
+    if (ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN.test(body.externalId ?? '')) {
+      return {
+        status: 400,
+        body: { message: 'Signing is no longer available for this onboarding letter of intent.' },
+      };
+    }
+
     try {
       if (process.env.NEXT_PUBLIC_UPLOAD_TRANSPORT !== 's3') {
         return {
@@ -503,6 +511,13 @@ export const ApiContractV1Implementation = tsr.router(ApiContractV1, {
       meta,
       attachments,
     } = body;
+
+    if (ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN.test(body.externalId ?? '')) {
+      return {
+        status: 400,
+        body: { message: 'Signing is no longer available for this onboarding letter of intent.' },
+      };
+    }
 
     try {
       if (process.env.NEXT_PUBLIC_UPLOAD_TRANSPORT !== 's3') {

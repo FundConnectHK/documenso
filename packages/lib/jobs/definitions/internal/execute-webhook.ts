@@ -10,6 +10,13 @@ const EXECUTE_WEBHOOK_JOB_DEFINITION_SCHEMA = z.object({
   event: z.nativeEnum(WebhookTriggerEvents),
   webhookId: z.string(),
   data: z.unknown(),
+  manual: z
+    .object({
+      userId: z.number().int().positive(),
+      teamId: z.number().int().positive(),
+      updatedAt: z.string().datetime(),
+    })
+    .optional(),
   requestMetadata: ZRequestMetadataSchema.optional(),
 });
 

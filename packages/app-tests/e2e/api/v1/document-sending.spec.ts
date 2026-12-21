@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { NEXT_PUBLIC_WEBAPP_URL } from '@documenso/lib/constants/app';
-import { createApiToken } from '@documenso/lib/server-only/public-api/create-api-token';
+import { DEFAULT_DOCUMENT_EMAIL_SETTINGS } from '@documenso/lib/types/document-email';
 import { mapSecondaryIdToDocumentId } from '@documenso/lib/utils/envelope';
 import { prisma } from '@documenso/prisma';
 import { FieldType, RecipientRole } from '@documenso/prisma/client';
@@ -10,6 +10,8 @@ import {
   seedPendingDocumentWithFullFields,
 } from '@documenso/prisma/seed/documents';
 import { seedUser } from '@documenso/prisma/seed/users';
+
+import { createApiToken } from '../../fixtures/api-token';
 
 test.describe('Document API', () => {
   test('sendDocument: should respect sendCompletionEmails setting', async ({ request }) => {
@@ -102,6 +104,7 @@ test.describe('Document API', () => {
       create: {
         id: document.documentMetaId,
         emailSettings: {
+          ...DEFAULT_DOCUMENT_EMAIL_SETTINGS,
           documentCompleted: true,
           ownerDocumentCompleted: false,
         },
@@ -109,6 +112,7 @@ test.describe('Document API', () => {
       update: {
         id: document.documentMetaId,
         emailSettings: {
+          ...DEFAULT_DOCUMENT_EMAIL_SETTINGS,
           documentCompleted: true,
           ownerDocumentCompleted: false,
         },
@@ -380,7 +384,7 @@ test.describe('Document API', () => {
         recipientId: signer.id,
         envelopeId: document.id,
         envelopeItemId: document.envelopeItems[0].id,
-        fieldMeta: { type: 'signature', fontSize: 14 },
+        fieldMeta: { type: 'signature', richTextSigningArea: false, fontSize: 14 },
       },
     });
 

@@ -16,6 +16,7 @@ import type { SupportedLanguageCodes } from '../../constants/i18n';
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import type { TDocumentEmailSettings } from '../../types/document-email';
 import type { EnvelopeIdOptions } from '../../utils/envelope';
+import { assertSigningEnabled } from '../document/onboarding-intent-signing';
 import { getEnvelopeWhereInput } from '../envelope/get-envelope-by-id';
 
 export type CreateDocumentMetaOptions = {
@@ -79,6 +80,10 @@ export const updateDocumentMeta = async ({
     throw new AppError(AppErrorCode.NOT_FOUND, {
       message: 'Document not found',
     });
+  }
+
+  if (envelope.type === EnvelopeType.DOCUMENT) {
+    assertSigningEnabled(envelope.externalId);
   }
 
   const { documentMeta: originalDocumentMeta } = envelope;

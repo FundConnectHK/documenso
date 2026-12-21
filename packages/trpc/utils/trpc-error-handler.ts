@@ -25,13 +25,13 @@ export const handleTrpcRouterError = (
 
   const errorLogger = (ctx?.logger || logger).child({
     status: 'error',
-    appError: AppError.toJSON(appError),
+    appError: { code: appError.code, statusCode: appError.statusCode },
     path,
   });
 
   // Only fully log the error on certain conditions since some errors are expected.
   if (isLoggableAppError || isLoggableTrpcError) {
-    errorLogger.error(error);
+    errorLogger.error({ code: error.code, msg: 'tRPC operation failed' });
   } else {
     errorLogger.info('TRPC_ERROR_HANDLER');
   }

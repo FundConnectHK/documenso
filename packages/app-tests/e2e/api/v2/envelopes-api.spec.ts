@@ -5,7 +5,6 @@ import path from 'node:path';
 import { pick } from 'remeda';
 
 import { NEXT_PUBLIC_WEBAPP_URL } from '@documenso/lib/constants/app';
-import { createApiToken } from '@documenso/lib/server-only/public-api/create-api-token';
 import { DocumentAccessAuth } from '@documenso/lib/types/document-auth';
 import { prisma } from '@documenso/prisma';
 import {
@@ -25,7 +24,10 @@ import type {
   TCreateEnvelopeResponse,
 } from '@documenso/trpc/server/envelope-router/create-envelope.types';
 import type { TDistributeEnvelopeRequest } from '@documenso/trpc/server/envelope-router/distribute-envelope.types';
-import type { TCreateEnvelopeRecipientsRequest } from '@documenso/trpc/server/envelope-router/envelope-recipients/create-envelope-recipients.types';
+import type {
+  TCreateEnvelopeRecipientsRequest,
+  TCreateEnvelopeRecipientsResponse,
+} from '@documenso/trpc/server/envelope-router/envelope-recipients/create-envelope-recipients.types';
 import type { TUpdateEnvelopeRecipientsRequest } from '@documenso/trpc/server/envelope-router/envelope-recipients/update-envelope-recipients.types';
 import type { TFindEnvelopesResponse } from '@documenso/trpc/server/envelope-router/find-envelopes.types';
 import type { TGetEnvelopeResponse } from '@documenso/trpc/server/envelope-router/get-envelope.types';
@@ -33,6 +35,7 @@ import type { TUpdateEnvelopeRequest } from '@documenso/trpc/server/envelope-rou
 
 import { ALIGNMENT_TEST_FIELDS } from '../../../constants/field-alignment-pdf';
 import { FIELD_META_TEST_FIELDS } from '../../../constants/field-meta-pdf';
+import { createApiToken } from '../../fixtures/api-token';
 
 const WEBAPP_BASE_URL = NEXT_PUBLIC_WEBAPP_URL();
 const baseUrl = `${WEBAPP_BASE_URL}/api/v2-beta`;
@@ -171,7 +174,7 @@ test.describe('API V2 Envelopes', () => {
                 positionY: 0,
                 width: 0,
                 height: 0,
-                fieldMeta: { type: 'signature' },
+                fieldMeta: { type: 'signature', richTextSigningArea: false },
               },
               {
                 type: FieldType.SIGNATURE,
@@ -181,7 +184,7 @@ test.describe('API V2 Envelopes', () => {
                 positionY: 0,
                 width: 0,
                 height: 0,
-                fieldMeta: { type: 'signature' },
+                fieldMeta: { type: 'signature', richTextSigningArea: false },
               },
             ],
           },
@@ -1048,7 +1051,8 @@ test.describe('API V2 Envelopes', () => {
       });
 
       expect(createRecipientsRes.ok()).toBeTruthy();
-      const recipientsResponse = await createRecipientsRes.json();
+      const recipientsResponse: TCreateEnvelopeRecipientsResponse =
+        await createRecipientsRes.json();
       const recipients = recipientsResponse.data;
 
       expect(recipients.length).toBe(4);
@@ -1143,7 +1147,8 @@ test.describe('API V2 Envelopes', () => {
       });
 
       expect(createRecipientsRes.ok()).toBeTruthy();
-      const recipientsResponse = await createRecipientsRes.json();
+      const recipientsResponse: TCreateEnvelopeRecipientsResponse =
+        await createRecipientsRes.json();
       const recipients = recipientsResponse.data;
 
       // Get envelope to assign fields

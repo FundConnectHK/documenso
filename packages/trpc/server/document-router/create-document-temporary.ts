@@ -3,6 +3,7 @@ import { DocumentDataType, EnvelopeType } from '@prisma/client';
 import { getServerLimits } from '@documenso/ee/server-only/limits/server';
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
 import { createDocumentData } from '@documenso/lib/server-only/document-data/create-document-data';
+import { assertSigningEnabled } from '@documenso/lib/server-only/document/onboarding-intent-signing';
 import { createEnvelope } from '@documenso/lib/server-only/envelope/create-envelope';
 import { getPresignPostUrl } from '@documenso/lib/universal/upload/server-actions';
 import { mapSecondaryIdToDocumentId } from '@documenso/lib/utils/envelope';
@@ -40,6 +41,8 @@ export const createDocumentTemporaryRoute = authenticatedProcedure
       attachments,
       formValues,
     } = input;
+
+    assertSigningEnabled(externalId);
 
     const { remaining } = await getServerLimits({ userId: user.id, teamId });
 

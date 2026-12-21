@@ -11,6 +11,7 @@ import {
 } from '../../types/webhook-payload';
 import { nanoid, prefixedId } from '../../universal/id';
 import type { EnvelopeIdOptions } from '../../utils/envelope';
+import { assertSigningEnabled } from '../document/onboarding-intent-signing';
 import { getEnvelopeWhereInput } from '../envelope/get-envelope-by-id';
 import { incrementDocumentId, incrementTemplateId } from '../envelope/increment-id';
 import { triggerWebhook } from '../webhooks/trigger/trigger-webhook';
@@ -49,6 +50,7 @@ export const duplicateEnvelope = async ({
     where: envelopeWhereInput,
     select: {
       type: true,
+      externalId: true,
       title: true,
       userId: true,
       internalVersion: true,
@@ -87,6 +89,8 @@ export const duplicateEnvelope = async ({
       message: 'Document not found',
     });
   }
+
+  assertSigningEnabled(envelope.externalId);
 
   if (duplicateAsTemplate && envelope.type !== EnvelopeType.DOCUMENT) {
     throw new AppError(AppErrorCode.INVALID_REQUEST, {

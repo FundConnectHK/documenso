@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+
 import { prisma } from '@documenso/prisma';
 
 import { logger } from '../../utils/logger';
@@ -23,6 +25,26 @@ export type RateLimitCheckResult = {
   remaining: number;
   limit: number;
   reset: Date;
+};
+
+export const shouldBypassRateLimits = () =>
+  process.env.DANGEROUS_BYPASS_RATE_LIMITS === 'true' &&
+  (process.env.NODE_ENV === 'test' ||
+    process.env.NODE_ENV === 'development' ||
+    (process.env.GITHUB_ACTIONS === 'true' && process.env.CI === 'true'));
+
+export const rateLimitKey = (action: string, kind: 'ip' | 'id', value: string) => {
+  const secret = process.env.NEXTAUTH_SECRET;
+
+  if (!secret) {
+    throw new Error('Missing rate limit key material');
+  }
+
+  const digest = createHmac('sha256', secret)
+    .update(JSON.stringify(['documenso:rate-limit:v1', action, kind, value]))
+    .digest('hex');
+
+  return `${kind}:v1:${digest}`;
 };
 
 /**
@@ -68,7 +90,7 @@ export const createRateLimit = (config: RateLimitConfig) => {
       const reset = new Date(bucket.getTime() + windowMs);
       const ipLimit = config.globalMax ?? config.max;
 
-      if (process.env.DANGEROUS_BYPASS_RATE_LIMITS === 'true') {
+      if (shouldBypassRateLimits()) {
         return {
           isLimited: false,
           remaining: ipLimit,
@@ -78,17 +100,19 @@ export const createRateLimit = (config: RateLimitConfig) => {
       }
 
       try {
+        const ipKey = rateLimitKey(config.action, 'ip', params.ip);
+
         // Always upsert the IP counter.
         const ipResult = await prisma.rateLimit.upsert({
           where: {
             key_action_bucket: {
-              key: `ip:${params.ip}`,
+              key: ipKey,
               action: config.action,
               bucket,
             },
           },
           create: {
-            key: `ip:${params.ip}`,
+            key: ipKey,
             action: config.action,
             bucket,
             count: 1,
@@ -110,7 +134,6 @@ export const createRateLimit = (config: RateLimitConfig) => {
             msg: 'Rate limit exceeded',
             action: config.action,
             keyType: 'ip',
-            key: params.ip,
             count: ipResult.count,
             limit: ipCheckLimit,
           });
@@ -125,16 +148,17 @@ export const createRateLimit = (config: RateLimitConfig) => {
 
         // Upsert the identifier counter if provided.
         if (params.identifier) {
+          const identifierKey = rateLimitKey(config.action, 'id', params.identifier);
           const identifierResult = await prisma.rateLimit.upsert({
             where: {
               key_action_bucket: {
-                key: `id:${params.identifier}`,
+                key: identifierKey,
                 action: config.action,
                 bucket,
               },
             },
             create: {
-              key: `id:${params.identifier}`,
+              key: identifierKey,
               action: config.action,
               bucket,
               count: 1,
@@ -149,7 +173,6 @@ export const createRateLimit = (config: RateLimitConfig) => {
               msg: 'Rate limit exceeded',
               action: config.action,
               keyType: 'identifier',
-              key: params.identifier,
               count: identifierResult.count,
               limit: config.max,
             });
@@ -176,12 +199,11 @@ export const createRateLimit = (config: RateLimitConfig) => {
           limit: ipLimit,
           reset,
         };
-      } catch (error) {
+      } catch {
         logger.error({
           msg: 'Rate limit check failed',
           action: config.action,
           failClosed: config.failClosed === true,
-          error,
         });
 
         const limit = params.identifier ? config.max : ipLimit;

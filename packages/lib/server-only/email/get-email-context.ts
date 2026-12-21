@@ -22,6 +22,7 @@ import {
   teamGlobalSettingsToBranding,
 } from '../../utils/team-global-settings-to-branding';
 import { extractDerivedTeamSettings } from '../../utils/teams';
+import { assertSigningMail } from './signing-mail-policy';
 
 type EmailMetaOption = Partial<Pick<DocumentMeta, 'emailId' | 'emailReplyTo' | 'language'>>;
 
@@ -84,6 +85,8 @@ export const getEmailContext = async (
   options: GetEmailContextOptions,
 ): Promise<EmailContextResponse> => {
   const { source, meta } = options;
+  const fixedSender =
+    options.emailType === 'RECIPIENT' && source.type === 'team' && assertSigningMail(source).strict;
 
   let emailContext: Omit<EmailContextResponse, 'senderEmail' | 'replyToEmail' | 'emailLanguage'>;
 
@@ -95,8 +98,7 @@ export const getEmailContext = async (
 
   const emailLanguage = meta?.language || emailContext.settings.documentLanguage;
 
-  // Immediate return for internal emails.
-  if (options.emailType === 'INTERNAL') {
+  if (options.emailType === 'INTERNAL' || fixedSender) {
     return {
       ...emailContext,
       senderEmail: DOCUMENSO_INTERNAL_EMAIL,

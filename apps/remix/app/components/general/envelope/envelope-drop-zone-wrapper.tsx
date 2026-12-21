@@ -185,7 +185,7 @@ export const EnvelopeDropZoneWrapper = ({
 
   return (
     <div {...getRootProps()} className={cn('relative min-h-screen', className)}>
-      <input {...getInputProps()} />
+      <input {...getInputProps({ className: 'sr-only', style: undefined })} />
       {children}
 
       {isDragActive && (

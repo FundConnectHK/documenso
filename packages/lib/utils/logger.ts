@@ -3,6 +3,7 @@ import { type TransportTargetOptions, pino } from 'pino';
 import type { BaseApiLog } from '../types/api-logs';
 import { extractRequestMetadata } from '../universal/extract-request-metadata';
 import { env } from './env';
+import { securityLogOptions } from './security-log';
 
 const transports: TransportTargetOptions[] = [];
 
@@ -28,6 +29,7 @@ if (loggingFilePath) {
 
 export const logger = pino({
   level: 'info',
+  ...securityLogOptions,
   transport:
     transports.length > 0
       ? {

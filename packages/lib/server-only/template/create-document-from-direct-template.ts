@@ -19,6 +19,7 @@ import { nanoid, prefixedId } from '@documenso/lib/universal/id';
 import { prisma } from '@documenso/prisma';
 import type { TSignFieldWithTokenMutationSchema } from '@documenso/trpc/server/field-router/schema';
 
+import { FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN } from '../../constants/onboarding';
 import { AppError, AppErrorCode } from '../../errors/app-error';
 import { jobs } from '../../jobs/client';
 import { DOCUMENT_AUDIT_LOG_TYPE, RECIPIENT_DIFF_TYPE } from '../../types/document-audit-logs';
@@ -43,8 +44,11 @@ import {
   extractDocumentAuthMethods,
 } from '../../utils/document-auth';
 import { mapSecondaryIdToTemplateId } from '../../utils/envelope';
+import { logger } from '../../utils/logger';
+import { assertSigningEnabled } from '../document/onboarding-intent-signing';
 import { sendDocument } from '../document/send-document';
 import { validateFieldAuth } from '../document/validate-field-auth';
+import { assertSigningDistribution } from '../email/signing-mail-policy';
 import { incrementDocumentId } from '../envelope/increment-id';
 import { getTeamSettings } from '../team/get-team-settings';
 import { triggerWebhook } from '../webhooks/trigger/trigger-webhook';
@@ -95,6 +99,8 @@ export const createDocumentFromDirectTemplate = async ({
   requestMetadata,
   user,
 }: CreateDocumentFromDirectTemplateOptions): Promise<TCreateDocumentFromDirectTemplateResponse> => {
+  assertSigningEnabled(directTemplateExternalId);
+
   const directTemplateEnvelope = await prisma.envelope.findFirst({
     where: {
       directLink: {
@@ -127,6 +133,8 @@ export const createDocumentFromDirectTemplate = async ({
   if (!directTemplateEnvelope?.directLink?.enabled) {
     throw new AppError(AppErrorCode.INVALID_REQUEST, { message: 'Invalid or missing template' });
   }
+
+  assertSigningEnabled(directTemplateEnvelope.externalId);
 
   if (
     nextSigner &&
@@ -199,6 +207,20 @@ export const createDocumentFromDirectTemplate = async ({
     settings,
     directTemplateEnvelope.documentMeta,
   );
+
+  const emailSettings = extractDerivedDocumentEmailSettings(derivedDocumentMeta);
+  // The direct signer has already supplied a signature. Check the owner before
+  // copying files or persisting it only when another recipient needs an invitation.
+  if (
+    nonDirectTemplateRecipients.some((recipient) => recipient.role !== RecipientRole.CC) &&
+    (emailSettings.recipientSigningRequest ||
+      FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(directTemplateExternalId ?? ''))
+  ) {
+    assertSigningDistribution({
+      teamId: directTemplateEnvelope.teamId,
+      senderId: directTemplateEnvelope.userId,
+    });
+  }
 
   // Associate, validate and map to a query every direct template recipient field with the provided fields.
   // Only process fields that are either required or have been signed by the user
@@ -703,15 +725,7 @@ export const createDocumentFromDirectTemplate = async ({
 
         await tx.recipient.update({
           where: { id: nextRecipient.id },
-          data: {
-            sendStatus: SendStatus.SENT,
-            ...(nextSigner && documentMeta?.allowDictateNextSigner
-              ? {
-                  name: nextSigner.name,
-                  email: nextSigner.email,
-                }
-              : {}),
-          },
+          data: { name: nextSigner.name, email: nextSigner.email },
         });
       }
     }
@@ -744,16 +758,18 @@ export const createDocumentFromDirectTemplate = async ({
     };
   });
 
-  const emailSettings = extractDerivedDocumentEmailSettings(documentMeta);
-
   if (emailSettings.ownerDocumentCreated) {
-    await jobs.triggerJob({
-      name: 'send.document.created.from.direct.template.email',
-      payload: {
+    try {
+      await jobs.triggerJob({
+        name: 'send.document.created.from.direct.template.email',
+        payload: { envelopeId: createdEnvelope.id, recipientId },
+      });
+    } catch {
+      logger.error({
+        msg: 'Could not notify direct template owner',
         envelopeId: createdEnvelope.id,
-        recipientId,
-      },
-    });
+      });
+    }
   }
 
   try {
@@ -785,11 +801,12 @@ export const createDocumentFromDirectTemplate = async ({
       userId: refetchedEnvelope.userId,
       teamId: refetchedEnvelope.teamId ?? undefined,
     });
-  } catch (err) {
-    console.error('[CREATE_DOCUMENT_FROM_DIRECT_TEMPLATE]:', err);
-
-    // Don't launch an error since the document has already been created.
-    // Log and reseal as required until we configure middleware.
+  } catch {
+    // The direct signature has committed. Retrying from the browser creates another document.
+    logger.error({
+      msg: 'Could not finish direct template distribution',
+      envelopeId: createdEnvelope.id,
+    });
   }
 
   return {

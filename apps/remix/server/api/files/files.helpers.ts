@@ -21,6 +21,7 @@ import {
   mapSecondaryIdToDocumentId,
   mapSecondaryIdToTemplateId,
 } from '@documenso/lib/utils/envelope';
+import { getPdfFileName } from '@documenso/lib/utils/pdf-filename';
 import { canAccessTeamDocument } from '@documenso/lib/utils/teams';
 import { prisma } from '@documenso/prisma';
 
@@ -61,8 +62,8 @@ export const handleEnvelopeItemFileRequest = async ({
   const file = await getFileServerSide({
     type: documentData.type,
     data: documentDataToUse,
-  }).catch((error) => {
-    console.error(error);
+  }).catch(() => {
+    console.error('Document file unavailable');
 
     return null;
   });
@@ -84,10 +85,7 @@ export const handleEnvelopeItemFileRequest = async ({
   }
 
   if (isDownload) {
-    // Generate filename following the pattern from envelope-download-dialog.tsx
-    const baseTitle = title.replace(/\.pdf$/, '');
-    const suffix = version === 'signed' ? '_signed.pdf' : '.pdf';
-    const filename = `${baseTitle}${suffix}`;
+    const filename = getPdfFileName(title, version);
 
     c.header('Content-Disposition', contentDisposition(filename));
 

@@ -45,9 +45,10 @@ import {
 } from '../../utils/recipients';
 import { renderEmailWithI18N } from '../../utils/render-email-with-i18n';
 import { getEmailContext } from '../email/get-email-context';
+import { assertSigningMail } from '../email/signing-mail-policy';
 import { getEnvelopeWhereInput } from '../envelope/get-envelope-by-id';
 import { triggerWebhook } from '../webhooks/trigger/trigger-webhook';
-import { assertDocumentSigningNotRevoked, lockDocumentForSending } from './document-signing-state';
+import { assertDocumentSigningAvailable, lockDocumentForSending } from './document-signing-state';
 
 export type ResendDocumentOptions = {
   id: EnvelopeIdOptions;
@@ -100,7 +101,9 @@ export const resendDocument = async ({
     throw new Error('Document not found');
   }
 
-  assertDocumentSigningNotRevoked(envelope);
+  assertDocumentSigningAvailable(envelope);
+
+  const { strict } = assertSigningMail({ type: 'invitation', teamId: envelope.teamId, userId });
 
   if (envelope.recipients.length === 0) {
     throw new Error('Document has no recipients');
@@ -123,7 +126,7 @@ export const resendDocument = async ({
       const isFormalOnboarding = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.test(
         current.externalId ?? '',
       );
-      const remaining = isFormalOnboarding
+      let remaining = isFormalOnboarding
         ? await getFormalOnboardingReminderRecipients({
             tx,
             envelopeId: current.id,
@@ -138,6 +141,32 @@ export const resendDocument = async ({
               role: { not: RecipientRole.CC },
             },
           });
+      const retrySequentialDelivery =
+        !isFormalOnboarding &&
+        currentMeta.signingOrder === DocumentSigningOrder.SEQUENTIAL &&
+        remaining.some((recipient) => recipient.sendStatus === SendStatus.NOT_SENT);
+
+      if (retrySequentialDelivery) {
+        const active = await tx.recipient.findFirst({
+          where: {
+            envelopeId: current.id,
+            signingStatus: { not: SigningStatus.SIGNED },
+            role: { not: RecipientRole.CC },
+          },
+          orderBy: [{ signingOrder: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }],
+        });
+        if (
+          !active ||
+          active.signingStatus !== SigningStatus.NOT_SIGNED ||
+          !recipients.includes(active.id)
+        ) {
+          throw new AppError(AppErrorCode.INVALID_REQUEST, {
+            message: 'Only the current signing recipient can receive a sequential invitation',
+          });
+        }
+        remaining = [active];
+      }
+
       const expiresAt = resolveExpiresAt(currentMeta.envelopeExpirationPeriod ?? null);
 
       if (expiresAt && remaining.length > 0) {
@@ -149,10 +178,16 @@ export const resendDocument = async ({
 
       // An unconfirmed first delivery must share the invitation worker's
       // recipient lock and SendStatus, including when retried from this UI.
-      const next = isFormalOnboarding ? remaining[0] : undefined;
+      const next = isFormalOnboarding || retrySequentialDelivery ? remaining[0] : undefined;
       const queuedInvitation =
-        next?.sendStatus === SendStatus.NOT_SENT
-          ? { documentId: mapSecondaryIdToDocumentId(current.secondaryId), recipientId: next.id }
+        next?.sendStatus === SendStatus.NOT_SENT &&
+        (isFormalOnboarding ||
+          extractDerivedDocumentEmailSettings(currentMeta).recipientSigningRequest)
+          ? {
+              documentId: mapSecondaryIdToDocumentId(current.secondaryId),
+              recipientId: next.id,
+              ...(isFormalOnboarding && { forceOnboardingInvite: true }),
+            }
           : null;
 
       return { recipientsToRemind: remaining, queuedInvitation };
@@ -166,7 +201,6 @@ export const resendDocument = async ({
       payload: {
         userId,
         ...queuedInvitation,
-        forceOnboardingInvite: true,
         requestMetadata: requestMetadata.requestMetadata,
       },
     });
@@ -229,6 +263,11 @@ export const resendDocument = async ({
           );
       }
 
+      if (strict) {
+        emailSubject = i18n._(msg`Reminder: Please ${recipientActionVerb} this document`);
+        emailMessage = '';
+      }
+
       const customEmailTemplate = {
         'signer.name': name,
         'signer.email': email,
@@ -275,12 +314,13 @@ export const resendDocument = async ({
         },
         from: senderEmail,
         replyTo: replyToEmail,
-        subject: envelope.documentMeta.subject
-          ? renderCustomEmailTemplate(
-              i18n._(msg`Reminder: ${envelope.documentMeta.subject}`),
-              customEmailTemplate,
-            )
-          : emailSubject,
+        subject:
+          !strict && envelope.documentMeta.subject
+            ? renderCustomEmailTemplate(
+                i18n._(msg`Reminder: ${envelope.documentMeta.subject}`),
+                customEmailTemplate,
+              )
+            : emailSubject,
         html,
         text,
       });

@@ -2,7 +2,6 @@ import { expect, test } from '@playwright/test';
 import type { Team, User } from '@prisma/client';
 
 import { NEXT_PUBLIC_WEBAPP_URL } from '@documenso/lib/constants/app';
-import { createApiToken } from '@documenso/lib/server-only/public-api/create-api-token';
 import { prisma } from '@documenso/prisma';
 import {
   DocumentStatus,
@@ -20,6 +19,7 @@ import { seedTeam, seedTeamEmail, seedTeamMember } from '@documenso/prisma/seed/
 import { seedUser } from '@documenso/prisma/seed/users';
 import type { TFindEnvelopesResponse } from '@documenso/trpc/server/envelope-router/find-envelopes.types';
 
+import { createApiToken } from '../../fixtures/api-token';
 import { apiSignin } from '../../fixtures/authentication';
 
 const WEBAPP_BASE_URL = NEXT_PUBLIC_WEBAPP_URL();

@@ -163,8 +163,8 @@ export class LocalJobProvider extends BaseJobProvider {
           },
           isRetry: false,
         });
-      } catch (error) {
-        console.error(`[JOBS]: Cron tick failed for ${cronJob.definition.id}`, error);
+      } catch {
+        console.error(`[JOBS]: Cron tick failed for ${cronJob.definition.id}`);
       }
     }
   }
@@ -275,7 +275,7 @@ export class LocalJobProvider extends BaseJobProvider {
         }
       }
 
-      console.log(`[JOBS]: Triggering job ${options.name} with payload`, options.payload);
+      console.log(`[JOBS]: Triggering job ${definition.id} (${jobId})`);
 
       let backgroundJob = await prisma.backgroundJob
         .update({
@@ -314,7 +314,7 @@ export class LocalJobProvider extends BaseJobProvider {
           },
         });
       } catch (error) {
-        console.log(`[JOBS]: Job ${options.name} failed`, error);
+        console.error(`[JOBS]: Job ${definition.id} (${jobId}) failed`);
 
         const taskHasExceededRetries = error instanceof BackgroundTaskExceededRetriesError;
         const jobHasExceededRetries =
@@ -379,7 +379,6 @@ export class LocalJobProvider extends BaseJobProvider {
       headers['X-Job-Retry'] = '1';
     }
 
-    console.log('Submitting job to endpoint:', endpoint);
     await Promise.race([
       fetch(endpoint, {
         method: 'POST',
@@ -440,7 +439,7 @@ export class LocalJobProvider extends BaseJobProvider {
           });
 
           return result;
-        } catch (err) {
+        } catch {
           task = await prisma.backgroundJobTask.update({
             where: {
               id: task.id,
@@ -454,7 +453,7 @@ export class LocalJobProvider extends BaseJobProvider {
             },
           });
 
-          console.log(`[JOBS:${task.id}] Task failed`, err);
+          console.error(`[JOBS:${task.id}] Task failed`);
 
           throw new BackgroundTaskFailedError('Task failed');
         }

@@ -1,25 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { TDocumentAuthOptions, TRecipientAuthOptions } from '../../types/document-auth';
-import {
-  assertOnboardingIntentFieldsRequireCompletion,
-  getOnboardingIntentSigningMode,
-  hasOnboardingIntentSigningAccess,
-  hasOnboardingIntentSigningProof,
-} from './onboarding-intent-signing';
+import { assertSigningEnabled, hasOnboardingIntentSigningProof } from './onboarding-intent-signing';
 
 const findFirst = vi.hoisted(() => vi.fn());
 vi.mock('@documenso/prisma', () => ({ prisma: { documentAuditLog: { findFirst } } }));
-
-const noDocumentAuth: TDocumentAuthOptions = { globalAccessAuth: [], globalActionAuth: [] };
-const noRecipientAuth: TRecipientAuthOptions = { accessAuth: [], actionAuth: [] };
 
 const signer = {
   id: 10,
   role: 'SIGNER',
   signingStatus: 'SIGNED',
   email: 'responsible-person@example.test',
-  authOptions: noRecipientAuth,
 } as const;
 const document = {
   envelopeId: 'envelope_intent',
@@ -28,45 +18,26 @@ const document = {
 };
 const emailLink = { ...document, externalId: 'service-core-team-onboarding-intent-v2-10' };
 
+describe('retired intent signing', () => {
+  it.each([document, emailLink])('rejects $externalId', ({ externalId }) => {
+    expect(() => assertSigningEnabled(externalId)).toThrow(
+      'Signing is no longer available for this onboarding letter of intent.',
+    );
+  });
+
+  it.each([
+    undefined,
+    null,
+    'ordinary-document',
+    'service-core-team-onboarding-intent-v3-10',
+    'service-core-formal-onboarding-v1-generic-12-' + 'a'.repeat(64),
+    'service-core-tianlong-individual-v2-12-' + 'b'.repeat(64),
+  ])('leaves other signing workflows enabled for %s', (externalId) => {
+    expect(() => assertSigningEnabled(externalId)).not.toThrow();
+  });
+});
+
 describe('onboarding intent signing proof', () => {
-  it('limits both intent modes to atomic completion and leaves ordinary documents alone', () => {
-    for (const intent of [document, emailLink]) {
-      expect(() => assertOnboardingIntentFieldsRequireCompletion(intent)).toThrow(
-        'Onboarding intent agreement fields can only be signed during verified completion',
-      );
-    }
-    expect(() => assertOnboardingIntentFieldsRequireCompletion({ externalId: 'normal' })).not.toThrow();
-  });
-
-  it('requires the effective method to match the designated signing mode', () => {
-    const envelope = {
-      externalId: document.externalId,
-      authOptions: {
-        ...noDocumentAuth,
-        globalAccessAuth: ['TWO_FACTOR_AUTH'],
-      } satisfies TDocumentAuthOptions,
-    };
-    expect(getOnboardingIntentSigningMode(envelope.externalId)).toBe('email_otp');
-    expect(getOnboardingIntentSigningMode(emailLink.externalId)).toBe('email_link');
-    expect(getOnboardingIntentSigningMode('service-core-team-onboarding-intent-v3-10')).toBeNull();
-    expect(hasOnboardingIntentSigningAccess(envelope, signer)).toBe(true);
-    expect(hasOnboardingIntentSigningAccess({ ...envelope, authOptions: noDocumentAuth }, signer)).toBe(false);
-    expect(hasOnboardingIntentSigningAccess({ ...envelope, externalId: emailLink.externalId }, signer)).toBe(false);
-    expect(hasOnboardingIntentSigningAccess({ ...emailLink, authOptions: noDocumentAuth }, signer)).toBe(true);
-    expect(
-      hasOnboardingIntentSigningAccess(envelope, {
-        ...signer,
-        authOptions: { ...noRecipientAuth, accessAuth: ['ACCOUNT'] },
-      }),
-    ).toBe(false);
-    expect(
-      hasOnboardingIntentSigningAccess({ ...emailLink, authOptions: noDocumentAuth }, {
-        ...signer,
-        authOptions: { ...noRecipientAuth, actionAuth: ['PASSWORD'] },
-      }),
-    ).toBe(false);
-  });
-
   it('requires the committed email-link signing evidence for the exact recipient', async () => {
     findFirst.mockReset().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'audit_link' });
     await expect(hasOnboardingIntentSigningProof(emailLink)).resolves.toBe(false);

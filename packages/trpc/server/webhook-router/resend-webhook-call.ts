@@ -1,50 +1,42 @@
-import { TEAM_MEMBER_ROLE_PERMISSIONS_MAP } from '@documenso/lib/constants/teams';
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
-import { jobs } from '@documenso/lib/jobs/client';
-import { buildTeamWhereQuery } from '@documenso/lib/utils/teams';
+import { getWebhookById } from '@documenso/lib/server-only/webhooks/get-webhook-by-id';
+import { queueManualWebhook } from '@documenso/lib/server-only/webhooks/queue-manual-webhook';
 import { prisma } from '@documenso/prisma';
 
-import { authenticatedProcedure } from '../trpc';
+import { integrationProcedure } from '../integration-procedure';
 import {
   ZResendWebhookCallRequestSchema,
   ZResendWebhookCallResponseSchema,
 } from './resend-webhook-call.types';
 
-export const resendWebhookCallRoute = authenticatedProcedure
+export const resendWebhookCallRoute = integrationProcedure
   .input(ZResendWebhookCallRequestSchema)
   .output(ZResendWebhookCallResponseSchema)
   .mutation(async ({ input, ctx }) => {
     const { teamId, user } = ctx;
     const { webhookId, webhookCallId } = input;
+    ctx.logger.info({ input: { webhookId, webhookCallId } });
 
-    ctx.logger.info({
-      input: { webhookId, webhookCallId },
+    const webhook = await getWebhookById({ id: webhookId, teamId, userId: user.id });
+    const call = await prisma.webhookCall.findFirst({
+      where: { id: webhookCallId, webhookId, url: webhook.webhookUrl },
+      select: { event: true, requestBody: true },
     });
 
-    const webhookCall = await prisma.webhookCall.findFirst({
-      where: {
-        id: webhookCallId,
-        webhook: {
-          id: webhookId,
-          team: buildTeamWhereQuery({
-            teamId,
-            userId: user.id,
-            roles: TEAM_MEMBER_ROLE_PERMISSIONS_MAP.MANAGE_TEAM,
-          }),
-        },
-      },
-    });
-
-    if (!webhookCall) {
+    if (
+      !call ||
+      !call.requestBody ||
+      typeof call.requestBody !== 'object' ||
+      !('payload' in call.requestBody)
+    ) {
       throw new AppError(AppErrorCode.NOT_FOUND);
     }
 
-    await jobs.triggerJob({
-      name: 'internal.execute-webhook',
-      payload: {
-        event: webhookCall.event,
-        webhookId,
-        data: webhookCall.requestBody,
-      },
+    await queueManualWebhook({
+      webhook,
+      event: call.event,
+      data: call.requestBody.payload,
+      userId: user.id,
+      action: 'resend',
     });
   });

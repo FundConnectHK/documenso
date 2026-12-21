@@ -15,6 +15,7 @@ import { DocumentSigningAuthProvider } from '~/components/general/document-signi
 import { DocumentSigningProvider } from '~/components/general/document-signing/document-signing-provider';
 import { DocumentSigningRecipientProvider } from '~/components/general/document-signing/document-signing-recipient-provider';
 import { injectCss } from '~/utils/css-vars';
+import { guardRetiredIntentSigning } from '~/utils/retired-intent-signing.server';
 import { superLoaderJson, useSuperLoaderData } from '~/utils/super-json-loader';
 
 import { MultiSignDocumentList } from '../../../../components/embed/multisign/multi-sign-document-list';
@@ -35,6 +36,11 @@ export async function loader({ request }: Route.LoaderArgs) {
       });
 
       const recipient = await getRecipientByToken({ token });
+
+      guardRetiredIntentSigning({
+        externalId: document.externalId,
+        signingStatus: recipient.signingStatus,
+      });
 
       return { document, recipient };
     }),
@@ -76,11 +82,10 @@ export default function MultisignPage() {
   >(null);
 
   // Additional state for embed functionality
-  const [hasFinishedInit, setHasFinishedInit] = useState(false);
+  const [, setHasFinishedInit] = useState(false);
   const [isNameLocked, setIsNameLocked] = useState(false);
-  const [allowDocumentRejection, setAllowDocumentRejection] = useState(false);
-  const [showOtherRecipientsCompletedFields, setShowOtherRecipientsCompletedFields] =
-    useState(false);
+  const [, setAllowDocumentRejection] = useState(false);
+  const [, setShowOtherRecipientsCompletedFields] = useState(false);
   const [embedFullName, setEmbedFullName] = useState('');
 
   // Check if all documents are completed

@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { NEXT_PUBLIC_WEBAPP_URL } from '@documenso/lib/constants/app';
-import { createApiToken } from '@documenso/lib/server-only/public-api/create-api-token';
 import { prisma } from '@documenso/prisma';
 import { EnvelopeType, RecipientRole } from '@documenso/prisma/client';
 import { seedPendingDocument } from '@documenso/prisma/seed/documents';
@@ -14,6 +13,7 @@ import type {
 } from '@documenso/trpc/server/envelope-router/create-envelope.types';
 import type { TDistributeEnvelopeRequest } from '@documenso/trpc/server/envelope-router/distribute-envelope.types';
 
+import { createApiToken } from '../fixtures/api-token';
 import { apiSignin } from '../fixtures/authentication';
 import { openDropdownMenu } from '../fixtures/generic';
 
@@ -52,7 +52,7 @@ test('[ENVELOPE_EXPIRATION]: sending document sets expiresAt on recipients', asy
             positionY: 10,
             width: 10,
             height: 5,
-            fieldMeta: { type: 'signature' },
+            fieldMeta: { type: 'signature', richTextSigningArea: false },
           },
         ],
       },
@@ -132,7 +132,7 @@ test('[ENVELOPE_EXPIRATION]: sending document with custom org expiration period'
             positionY: 10,
             width: 10,
             height: 5,
-            fieldMeta: { type: 'signature' },
+            fieldMeta: { type: 'signature', richTextSigningArea: false },
           },
         ],
       },
@@ -208,7 +208,7 @@ test('[ENVELOPE_EXPIRATION]: sending document with expiration disabled', async (
             positionY: 10,
             width: 10,
             height: 5,
-            fieldMeta: { type: 'signature' },
+            fieldMeta: { type: 'signature', richTextSigningArea: false },
           },
         ],
       },

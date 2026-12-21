@@ -2,6 +2,7 @@ import { EnvelopeType } from '@prisma/client';
 
 import { getServerLimits } from '@documenso/ee/server-only/limits/server';
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
+import { assertSigningEnabled } from '@documenso/lib/server-only/document/onboarding-intent-signing';
 import { sendDocument } from '@documenso/lib/server-only/document/send-document';
 import { getEnvelopeById } from '@documenso/lib/server-only/envelope/get-envelope-by-id';
 import { createDocumentFromTemplate } from '@documenso/lib/server-only/template/create-document-from-template';
@@ -62,6 +63,9 @@ export const useEnvelopeRoute = authenticatedProcedure
       userId: user.id,
       teamId,
     });
+
+    assertSigningEnabled(externalId);
+    assertSigningEnabled(envelope.externalId);
 
     if (files.length > envelope.envelopeItems.length) {
       throw new AppError(AppErrorCode.INVALID_BODY, {

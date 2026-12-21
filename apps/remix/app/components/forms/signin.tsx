@@ -16,7 +16,7 @@ import { z } from 'zod';
 
 import { authClient } from '@documenso/auth/client';
 import { AuthenticationErrorCode } from '@documenso/auth/server/lib/errors/error-codes';
-import { AppError } from '@documenso/lib/errors/app-error';
+import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
 import { zEmail } from '@documenso/lib/utils/zod';
 import { trpc } from '@documenso/trpc/react';
 import { ZCurrentPasswordSchema } from '@documenso/trpc/server/auth-router/schema';
@@ -44,6 +44,8 @@ import { useToast } from '@documenso/ui/primitives/use-toast';
 
 const CommonErrorMessages: Record<string, MessageDescriptor> = {
   [AuthenticationErrorCode.AccountDisabled]: msg`This account has been disabled. Please contact support.`,
+  [AppErrorCode.TOO_MANY_REQUESTS]: msg`Too many sign-in attempts. Please wait before trying again.`,
+  LOGIN_PROTECTION_UNAVAILABLE: msg`Sign-in is temporarily unavailable. Please try again later.`,
 };
 
 const handleFallbackErrorMessages = (code: string) => {
@@ -220,8 +222,6 @@ export const SignInForm = ({
         redirectPath,
       });
     } catch (err) {
-      console.log(err);
-
       const error = AppError.parseError(err);
 
       if (error.code === 'TWO_FACTOR_MISSING_CREDENTIALS') {

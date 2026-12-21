@@ -1,29 +1,33 @@
-import type { Prisma } from '@prisma/client';
+import type { Webhook } from '@prisma/client';
 
 import { prisma } from '@documenso/prisma';
 
-import { TEAM_MEMBER_ROLE_PERMISSIONS_MAP } from '../../constants/teams';
-import { buildTeamWhereQuery } from '../../utils/teams';
+import { integrationAdminWhere } from '../public-api/integration-access';
+import { assertNotPrivateUrl } from './assert-webhook-url';
+import { assertWebhookDestination } from './webhook-destination';
 
 export type EditWebhookOptions = {
   id: string;
-  data: Omit<Prisma.WebhookUpdateInput, 'id' | 'userId' | 'teamId'>;
+  data: Pick<Webhook, 'webhookUrl' | 'eventTriggers' | 'secret' | 'enabled'>;
   userId: number;
   teamId: number;
 };
 
 export const editWebhook = async ({ id, data, userId, teamId }: EditWebhookOptions) => {
+  const team = integrationAdminWhere({ teamId, userId });
+  const { webhookUrl, eventTriggers, enabled, secret } = data;
+  assertWebhookDestination({ teamId, url: webhookUrl, webhookId: id, action: 'edit' });
+
+  await assertNotPrivateUrl(webhookUrl, { requirePublicResolution: true });
+
   return await prisma.webhook.update({
     where: {
       id,
-      team: buildTeamWhereQuery({
-        teamId,
-        userId,
-        roles: TEAM_MEMBER_ROLE_PERMISSIONS_MAP['MANAGE_TEAM'],
-      }),
+      team,
+      // Never forward a stored secret to a new destination.
+      ...(!secret && { OR: [{ webhookUrl }, { secret: null }, { secret: '' }] }),
     },
-    data: {
-      ...data,
-    },
+    data: { webhookUrl, eventTriggers, enabled, ...(secret && { secret }) },
+    select: { id: true },
   });
 };

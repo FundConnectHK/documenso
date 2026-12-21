@@ -41,7 +41,6 @@ export type DocumentSigningAuthContextValue = {
   derivedRecipientActionAuth: TRecipientActionAuthTypes[];
   isAuthRedirectRequired: boolean;
   isDirectTemplate?: boolean;
-  requireEmailVerification: boolean;
   isCurrentlyAuthenticating: boolean;
   setIsCurrentlyAuthenticating: (_value: boolean) => void;
   passkeyData: PasskeyData;
@@ -71,7 +70,6 @@ export interface DocumentSigningAuthProviderProps {
   documentAuthOptions: Envelope['authOptions'];
   recipient: SigningAuthRecipient;
   isDirectTemplate?: boolean;
-  requireEmailVerification?: boolean;
   user?: SessionUser | null;
   children: React.ReactNode;
 }
@@ -80,7 +78,6 @@ export const DocumentSigningAuthProvider = ({
   documentAuthOptions: initialDocumentAuthOptions,
   recipient: initialRecipient,
   isDirectTemplate = false,
-  requireEmailVerification = false,
   user,
   children,
 }: DocumentSigningAuthProviderProps) => {
@@ -211,7 +208,6 @@ export const DocumentSigningAuthProvider = ({
         derivedRecipientActionAuth,
         isAuthRedirectRequired,
         isDirectTemplate,
-        requireEmailVerification,
         isCurrentlyAuthenticating,
         setIsCurrentlyAuthenticating,
         passkeyData,

@@ -98,9 +98,9 @@ export default function WebhookPage() {
     <div>
       <SettingsHeader
         title={t`Webhooks`}
-        subtitle={t`On this page, you can create new Webhooks and manage the existing ones.`}
+        subtitle={t`Only authorised team administrators who signed in with two-factor authentication in the last 10 minutes can manage webhooks. Use an approved HTTPS URL.`}
       >
-        <WebhookCreateDialog />
+        {!isLoading && !isError && <WebhookCreateDialog />}
       </SettingsHeader>
       {isLoading && (
         <div className="absolute inset-0 flex items-center justify-center bg-white/50">

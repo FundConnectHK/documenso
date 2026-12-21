@@ -40,9 +40,14 @@ export const disableTwoFactorAuthentication = async ({
   }
 
   await prisma.$transaction(async (tx) => {
-    await tx.user.update({
+    // Disabling 2FA clears all codes. Reject a snapshot whose verified code was already used.
+    const { count } = await tx.user.updateMany({
       where: {
         id: user.id,
+        disabled: false,
+        twoFactorEnabled: true,
+        twoFactorSecret: user.twoFactorSecret,
+        ...(!totpCode ? { twoFactorBackupCodes: user.twoFactorBackupCodes } : {}),
       },
       data: {
         twoFactorEnabled: false,
@@ -50,6 +55,10 @@ export const disableTwoFactorAuthentication = async ({
         twoFactorSecret: null,
       },
     });
+
+    if (count !== 1) {
+      throw new AppError('INCORRECT_TWO_FACTOR_CODE');
+    }
 
     await tx.userSecurityAuditLog.create({
       data: {

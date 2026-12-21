@@ -1,7 +1,6 @@
 import { expect, test } from '@playwright/test';
 
 import { NEXT_PUBLIC_WEBAPP_URL } from '@documenso/lib/constants/app';
-import { createApiToken } from '@documenso/lib/server-only/public-api/create-api-token';
 import type { TCheckboxFieldMeta, TRadioFieldMeta } from '@documenso/lib/types/field-meta';
 import {
   mapDocumentIdToSecondaryId,
@@ -13,6 +12,7 @@ import { FieldType, RecipientRole } from '@documenso/prisma/client';
 import { seedBlankTemplate } from '@documenso/prisma/seed/templates';
 import { seedUser } from '@documenso/prisma/seed/users';
 
+import { createApiToken } from '../../fixtures/api-token';
 import { apiSignin } from '../../fixtures/authentication';
 
 const WEBAPP_BASE_URL = NEXT_PUBLIC_WEBAPP_URL();
@@ -115,6 +115,7 @@ test.describe('Template Field Prefill API v1', () => {
         inserted: false,
         fieldMeta: {
           type: 'radio',
+          direction: 'vertical',
           label: 'Radio Field',
           values: [
             { id: 1, value: 'Option A', checked: false },
@@ -140,6 +141,7 @@ test.describe('Template Field Prefill API v1', () => {
         inserted: false,
         fieldMeta: {
           type: 'checkbox',
+          direction: 'vertical',
           label: 'Checkbox Field',
           values: [
             { id: 1, value: 'Check A', checked: false },
@@ -185,7 +187,7 @@ test.describe('Template Field Prefill API v1', () => {
         height: 1,
         customText: '',
         inserted: false,
-        fieldMeta: { type: 'signature', fontSize: 14 },
+        fieldMeta: { type: 'signature', richTextSigningArea: false, fontSize: 14 },
       },
     });
 
@@ -476,7 +478,7 @@ test.describe('Template Field Prefill API v1', () => {
         height: 1,
         customText: '',
         inserted: false,
-        fieldMeta: { type: 'signature', fontSize: 14 },
+        fieldMeta: { type: 'signature', richTextSigningArea: false, fontSize: 14 },
       },
     });
 
@@ -635,6 +637,7 @@ test.describe('Template Field Prefill API v1', () => {
         inserted: false,
         fieldMeta: {
           type: 'radio',
+          direction: 'vertical',
           label: 'Radio Field',
           values: [
             { id: 1, value: 'Option A', checked: false },

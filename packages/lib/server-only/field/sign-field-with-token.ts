@@ -26,7 +26,7 @@ import {
 import type { RequestMetadata } from '../../universal/extract-request-metadata';
 import { createDocumentAuditLogData } from '../../utils/document-audit-logs';
 import { assertRecipientNotExpired } from '../../utils/recipients';
-import { assertOnboardingIntentFieldsRequireCompletion } from '../document/onboarding-intent-signing';
+import { assertSigningEnabled } from '../document/onboarding-intent-signing';
 import { validateFieldAuth } from '../document/validate-field-auth';
 import { withLockedSigningSession } from '../document/with-locked-signing-session';
 
@@ -99,7 +99,7 @@ export const signFieldWithToken = async ({
     throw new Error(`Document not found for field ${field.id}`);
   }
 
-  assertOnboardingIntentFieldsRequireCompletion(envelope);
+  assertSigningEnabled(envelope.externalId);
 
   if (!recipient) {
     throw new Error(`Recipient not found for field ${field.id}`);

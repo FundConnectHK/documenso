@@ -49,15 +49,6 @@ export const sendPendingEmail = async ({ id, recipientId }: SendPendingEmailOpti
     throw new Error('Document has no recipients');
   }
 
-  const { branding, emailLanguage, senderEmail, replyToEmail } = await getEmailContext({
-    emailType: 'RECIPIENT',
-    source: {
-      type: 'team',
-      teamId: envelope.teamId,
-    },
-    meta: envelope.documentMeta,
-  });
-
   const isDocumentPendingEmailEnabled = extractDerivedDocumentEmailSettings(
     envelope.documentMeta,
   ).documentPending;
@@ -74,6 +65,15 @@ export const sendPendingEmail = async ({ id, recipientId }: SendPendingEmailOpti
   if (!isRecipientEmailValidForSending(recipient)) {
     return;
   }
+
+  const { branding, emailLanguage, senderEmail, replyToEmail } = await getEmailContext({
+    emailType: 'RECIPIENT',
+    source: {
+      type: 'team',
+      teamId: envelope.teamId,
+    },
+    meta: envelope.documentMeta,
+  });
 
   const assetBaseUrl = NEXT_PUBLIC_WEBAPP_URL() || 'http://localhost:3000';
 

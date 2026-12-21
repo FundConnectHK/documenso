@@ -10,7 +10,6 @@ import { P, match } from 'ts-pattern';
 import { useAnalytics } from '@documenso/lib/client-only/hooks/use-analytics';
 import { DEFAULT_DOCUMENT_DATE_FORMAT } from '@documenso/lib/constants/date-formats';
 import { PDF_VIEWER_PAGE_SELECTOR } from '@documenso/lib/constants/pdf-viewer';
-import { isBase64Image } from '@documenso/lib/constants/signatures';
 import { DEFAULT_DOCUMENT_TIME_ZONE } from '@documenso/lib/constants/time-zones';
 import type { DocumentAndSender } from '@documenso/lib/server-only/document/get-document-by-token';
 import type { TRecipientAccessAuth } from '@documenso/lib/types/document-auth';
@@ -49,7 +48,6 @@ import { DocumentSigningSignatureField } from '~/components/general/document-sig
 import { DocumentSigningTextField } from '~/components/general/document-signing/document-signing-text-field';
 import PDFViewerLazy from '~/components/general/pdf-viewer/pdf-viewer-lazy';
 
-import { useRequiredDocumentSigningAuthContext } from './document-signing-auth-provider';
 import { DocumentSigningCompleteDialog } from './document-signing-complete-dialog';
 import { DocumentSigningRecipientProvider } from './document-signing-recipient-provider';
 
@@ -61,61 +59,24 @@ export type DocumentSigningPageViewV1Props = {
   isRecipientsTurn: boolean;
   allRecipients?: RecipientWithFields[];
   includeSenderDetails: boolean;
-  isOnboardingIntent?: boolean;
 };
 
 export const DocumentSigningPageViewV1 = ({
   recipient,
   document,
-  fields: storedFields,
+  fields,
   completedFields,
   isRecipientsTurn,
   allRecipients = [],
   includeSenderDetails,
-  isOnboardingIntent = false,
 }: DocumentSigningPageViewV1Props) => {
-  const { documentData, documentMeta } = document;
-
-  const { derivedRecipientAccessAuth, user: authUser } = useRequiredDocumentSigningAuthContext();
-
-  const hasAuthenticator = authUser?.twoFactorEnabled
-    ? authUser.twoFactorEnabled && authUser.email === recipient.email
-    : false;
+  const { documentMeta } = document;
 
   const navigate = useNavigate();
   const analytics = useAnalytics();
 
   const [selectedSignerId, setSelectedSignerId] = useState<number | null>(allRecipients?.[0]?.id);
   const [isExpanded, setIsExpanded] = useState(false);
-  const [intentSignature, setIntentSignature] = useState<{ fieldId: number; value: string } | null>(
-    null,
-  );
-
-  const fields = useMemo(() => {
-    if (!intentSignature) {
-      return storedFields;
-    }
-
-    const { fieldId, value } = intentSignature;
-    const isImage = isBase64Image(value);
-
-    return storedFields.map((field) =>
-      field.id === fieldId
-        ? {
-            ...field,
-            inserted: true,
-            signature: {
-              id: 0,
-              created: new Date(),
-              fieldId,
-              recipientId: recipient.id,
-              signatureImageAsBase64: isImage ? value : null,
-              typedSignature: isImage ? null : value,
-            },
-          }
-        : field,
-    );
-  }, [intentSignature, recipient.id, storedFields]);
 
   const {
     mutateAsync: completeDocumentWithToken,
@@ -145,7 +106,6 @@ export const DocumentSigningPageViewV1 = ({
       token: recipient.token,
       documentId: document.id,
       accessAuthOptions,
-      ...(intentSignature ? { intentSignature } : {}),
       ...(nextSigner?.email && nextSigner?.name ? { nextSigner } : {}),
     };
 
@@ -434,7 +394,7 @@ export const DocumentSigningPageViewV1 = ({
           showRecipientTooltip={true}
         />
 
-        {!isOnboardingIntent && recipient.role !== RecipientRole.ASSISTANT && (
+        {recipient.role !== RecipientRole.ASSISTANT && (
           <DocumentSigningAutoSign recipient={recipient} fields={fields} />
         )}
 
@@ -451,17 +411,6 @@ export const DocumentSigningPageViewV1 = ({
                   <DocumentSigningSignatureField
                     key={field.id}
                     field={field}
-                    onSignField={
-                      isOnboardingIntent
-                        ? ({ fieldId, value }) => {
-                            const signature = value?.trim();
-                            if (signature) {
-                              setIntentSignature({ fieldId, value: signature });
-                            }
-                          }
-                        : undefined
-                    }
-                    onUnsignField={isOnboardingIntent ? () => setIntentSignature(null) : undefined}
                     typedSignatureEnabled={documentMeta?.typedSignatureEnabled}
                     uploadSignatureEnabled={documentMeta?.uploadSignatureEnabled}
                     drawSignatureEnabled={documentMeta?.drawSignatureEnabled}

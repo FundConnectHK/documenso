@@ -24,7 +24,6 @@ import { DEFAULT_DOCUMENT_DATE_FORMAT } from '../../constants/date-formats';
 import type { SupportedLanguageCodes } from '../../constants/i18n';
 import {
   FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN,
-  ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN,
   PERSONAL_ONBOARDING_EFFECTIVE_DATE_LABEL,
 } from '../../constants/onboarding';
 import { AppError, AppErrorCode } from '../../errors/app-error';
@@ -66,7 +65,7 @@ import type { EnvelopeIdOptions } from '../../utils/envelope';
 import { mapSecondaryIdToTemplateId } from '../../utils/envelope';
 import { toCheckboxCustomText, toRadioCustomText } from '../../utils/fields';
 import { buildTeamWhereQuery } from '../../utils/teams';
-import { hasOnboardingIntentSigningAccess } from '../document/onboarding-intent-signing';
+import { assertSigningEnabled } from '../document/onboarding-intent-signing';
 import { getEnvelopeWhereInput } from '../envelope/get-envelope-by-id';
 import { incrementDocumentId } from '../envelope/increment-id';
 import { getTeamSettings } from '../team/get-team-settings';
@@ -350,6 +349,8 @@ export const createDocumentFromTemplate = async ({
   richTextSigningAreaFieldIds,
   attachments,
 }: CreateDocumentFromTemplateOptions) => {
+  assertSigningEnabled(externalId);
+
   const { envelopeWhereInput } = await getEnvelopeWhereInput({
     id,
     type: EnvelopeType.TEMPLATE,
@@ -379,6 +380,8 @@ export const createDocumentFromTemplate = async ({
       message: 'Template not found',
     });
   }
+
+  assertSigningEnabled(template.externalId);
 
   if (folderId) {
     const folder = await prisma.folder.findUnique({
@@ -441,20 +444,6 @@ export const createDocumentFromTemplate = async ({
       token: nanoid(),
     };
   });
-
-  if (
-    ONBOARDING_INTENT_DRAFT_EXTERNAL_ID_PATTERN.test(externalId ?? '') &&
-    (finalRecipients.length !== 1 ||
-      !hasOnboardingIntentSigningAccess(
-        { authOptions: template.authOptions, externalId: externalId ?? null },
-        finalRecipients[0],
-      ))
-  ) {
-    throw new AppError(AppErrorCode.INVALID_REQUEST, {
-      message:
-        'Onboarding intent template requires one signer with the configured email signing mode',
-    });
-  }
 
   const formalKind = FORMAL_ONBOARDING_DRAFT_EXTERNAL_ID_PATTERN.exec(externalId ?? '')?.[1];
   if (formalKind) {

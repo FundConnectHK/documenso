@@ -22,6 +22,78 @@ msgstr ""
 msgid ".PDF documents accepted (max {APP_DOCUMENT_UPLOAD_SIZE_LIMIT}MB)"
 msgstr "仅接受 .PDF 文档（最大 {APP_DOCUMENT_UPLOAD_SIZE_LIMIT}MB）"
 
+#: apps/remix/app/components/forms/token.tsx
+msgid "1 day"
+msgstr "1 天"
+
+#: apps/remix/app/components/forms/token.tsx
+msgid "30 days"
+msgstr "30 天"
+
+#: apps/remix/app/components/forms/token.tsx
+msgid "90 days"
+msgstr "90 天"
+
+#: apps/remix/app/routes/_recipient+/sign.$token+/complete.tsx
+msgid "Check again"
+msgstr "重新检查"
+
+#: apps/remix/app/routes/_authenticated+/t.$teamUrl+/settings.webhooks.$id._index.tsx
+msgid "Check that the webhook exists and that you are an authorised team administrator who signed in with two-factor authentication in the last 10 minutes."
+msgstr "请确认 Webhook 存在，且您是获授权的团队管理员，并已在最近 10 分钟内通过双重验证登录。"
+
+#: apps/remix/app/components/forms/token.tsx
+msgid "Creating or revoking tokens requires an authorised team administrator who signed in with two-factor authentication in the last 10 minutes."
+msgstr "只有获授权的团队管理员可以创建或撤销令牌。请在使用双重验证登录后的 10 分钟内操作。"
+
+#: apps/remix/app/components/general/document-signing/access-auth-2fa-form.tsx
+msgid "Enter the 6-digit code from your latest email. If an earlier code no longer works, request a new one below."
+msgstr "请输入最新邮件中的 6 位验证码。若验证码已失效，可在下方重新获取。"
+
+#: apps/remix/app/components/general/document-signing/document-signing-complete-dialog.tsx
+msgid "Invalid or expired verification code. Please try again or request a new code."
+msgstr "验证码错误或已过期，请重试或重新获取。"
+
+#: apps/remix/app/components/dialogs/webhook-edit-dialog.tsx
+msgid "Leave blank to keep the current secret. Enter a new secret when changing a protected URL."
+msgstr "留空可保留当前密钥。更改受保护的地址时，请输入新密钥。"
+
+#: apps/remix/app/routes/_recipient+/sign.$token+/complete.tsx
+msgid "Online download is unavailable for this verification setting. If the completion email includes the signed PDF, open it from the email."
+msgstr "此文件不支持在线下载。请打开签署完成邮件中的 PDF 附件。若未收到副本，请联系发件人。"
+
+#: apps/remix/app/routes/_authenticated+/t.$teamUrl+/settings.webhooks._index.tsx
+msgid "Only authorised team administrators who signed in with two-factor authentication in the last 10 minutes can manage webhooks. Use an approved HTTPS URL."
+msgstr "只有获授权的团队管理员在双重验证登录后的 10 分钟内可以管理 Webhook。请使用已批准的 HTTPS 地址。"
+
+#: apps/remix/app/components/general/webhook-logs-sheet.tsx
+msgid "Only delivery metadata is shown to protect confidential information."
+msgstr "为保护敏感信息，此处仅显示投递时间和状态等基本信息。"
+
+#: packages/email/template-components/template-document-completed.tsx
+msgid "Open the PDF attached to this email to view your signed document."
+msgstr "Open the PDF attached to this email to view your signed document."
+
+#: apps/remix/app/components/forms/signin.tsx
+msgid "Sign-in is temporarily unavailable. Please try again later."
+msgstr "暂时无法登录，请稍后再试。"
+
+#: apps/remix/app/components/general/document-signing/document-signing-complete-dialog.tsx
+msgid "Too many attempts. Please wait a few minutes before trying again."
+msgstr "尝试次数过多，请稍等几分钟再试。"
+
+#: apps/remix/app/components/general/document-signing/access-auth-2fa-form.tsx
+msgid "Too many requests. Please wait before requesting another code."
+msgstr "验证码请求次数过多，请稍后再获取。"
+
+#: apps/remix/app/components/forms/signin.tsx
+msgid "Too many sign-in attempts. Please wait before trying again."
+msgstr "登录尝试次数过多，请稍后再试。"
+
+#: apps/remix/app/routes/_recipient+/sign.$token+/complete.tsx
+msgid "Your signature is recorded. The signed PDF is being prepared."
+msgstr "已记录您的签名，正在生成签署后的 PDF。"
+
 #. placeholder {0}: invalidEmails[0].value
 #: apps/remix/app/components/general/default-recipients-multiselect-combobox.tsx
 msgid "\"{0}\" is not a valid email address."
@@ -6890,8 +6962,8 @@ msgid "Open menu"
 msgstr "打开菜单"
 
 #: apps/remix/app/routes/_recipient+/_layout.tsx
-msgid "Open Team Onboarding and use the current signing invitation."
-msgstr "请回到团队入驻，使用当前的签署邀请。"
+msgid "Open Team Onboarding to review and confirm your letter of intent."
+msgstr "请前往团队入驻页面，阅读并确认入驻意向书。"
 
 #: apps/remix/app/components/general/stack-avatars-with-tooltip.tsx
 msgid "Opened"
@@ -13375,6 +13447,10 @@ msgstr ""
 #: apps/remix/app/components/general/envelope-signing/envelope-signing-complete-dialog.tsx
 msgid "請聯繫管理員填入"
 msgstr ""
+
+#: packages/email/template-components/template-document-completed.tsx
+msgid "請開啟本郵件的 PDF 附件，查閱已簽署的文件。"
+msgstr "請開啟本郵件的 PDF 附件，查閱已簽署的文件。"
 
 #: packages/email/template-components/template-confirmation-email.tsx
 msgid "請點擊下方按鈕確認您的電子郵件地址："

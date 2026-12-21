@@ -59,7 +59,7 @@ export const WebhookEditDialog = ({ trigger, webhook, ...props }: WebhookEditDia
     values: {
       webhookUrl: webhook?.webhookUrl ?? '',
       eventTriggers: webhook?.eventTriggers ?? [],
-      secret: webhook?.secret ?? '',
+      secret: '',
       enabled: webhook?.enabled ?? true,
     },
   });
@@ -196,8 +196,8 @@ export const WebhookEditDialog = ({ trigger, webhook, ...props }: WebhookEditDia
 
                     <FormDescription>
                       <Trans>
-                        A secret that will be sent to your URL so you can verify that the request
-                        has been sent by Documenso.
+                        Leave blank to keep the current secret. Enter a new secret when changing a
+                        protected URL.
                       </Trans>
                     </FormDescription>
                     <FormMessage />

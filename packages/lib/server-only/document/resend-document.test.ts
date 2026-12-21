@@ -5,7 +5,7 @@ import {
   SendStatus,
   SigningStatus,
 } from '@prisma/client';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resendDocument } from './resend-document';
 
@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   lockEnvelope: vi.fn(),
   findMeta: vi.fn(),
   findManyRecipients: vi.fn(),
+  findActive: vi.fn(),
   updateRecipients: vi.fn(),
   sendMail: vi.fn(),
   triggerJob: vi.fn(),
@@ -26,7 +27,7 @@ vi.mock('@documenso/email/templates/document-invite', () => ({
 }));
 vi.mock('@lingui/core/macro', () => ({ msg: vi.fn(), t: vi.fn() }));
 vi.mock('../../client-only/providers/i18n-server', () => ({
-  getI18nInstance: async () => ({ _: () => 'Test reminder' }),
+  getI18nInstance: () => ({ _: () => 'Test reminder' }),
 }));
 vi.mock('../../constants/app', () => ({ NEXT_PUBLIC_WEBAPP_URL: vi.fn() }));
 vi.mock('@documenso/lib/constants/envelope-expiration', () => ({
@@ -41,7 +42,7 @@ vi.mock('../../types/webhook-payload', () => ({
 }));
 vi.mock('../../utils/render-email-with-i18n', () => ({ renderEmailWithI18N: vi.fn() }));
 vi.mock('../email/get-email-context', () => ({
-  getEmailContext: async () => ({ senderEmail: 'sender@example.test' }),
+  getEmailContext: () => ({ senderEmail: 'sender@example.test' }),
 }));
 vi.mock('../envelope/get-envelope-by-id', () => ({
   getEnvelopeWhereInput: vi.fn().mockResolvedValue({ envelopeWhereInput: {} }),
@@ -52,12 +53,16 @@ vi.mock('@documenso/prisma', () => ({
     user: { findFirstOrThrow: vi.fn().mockResolvedValue({ id: 10, email: 'sender@example.test' }) },
     envelope: { findUnique: mocks.findEnvelope },
     documentAuditLog: { create: vi.fn() },
-    $transaction: (run: (tx: unknown) => Promise<unknown>) =>
+    $transaction: async (run: (tx: unknown) => Promise<unknown>) =>
       run({
         $queryRaw: mocks.lockEnvelope,
         envelope: { findUnique: mocks.findEnvelope },
         documentMeta: { findUniqueOrThrow: mocks.findMeta },
-        recipient: { findMany: mocks.findManyRecipients, updateMany: mocks.updateRecipients },
+        recipient: {
+          findMany: mocks.findManyRecipients,
+          findFirst: mocks.findActive,
+          updateMany: mocks.updateRecipients,
+        },
       }),
   },
 }));
@@ -87,7 +92,7 @@ const envelope = {
   documentMeta: {},
   recipients: [applicant, platform],
 };
-const resend = (recipients: number[]) =>
+const resend = async (recipients: number[]) =>
   resendDocument({
     id: { type: 'envelopeId', id: envelope.id },
     userId: 10,
@@ -99,9 +104,39 @@ const resend = (recipients: number[]) =>
 describe('resendDocument for formal onboarding', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_MODE', 'strict');
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_SENDERS', '{"54":[10]}');
     mocks.findEnvelope.mockResolvedValue(envelope);
     mocks.findMeta.mockResolvedValue({ signingOrder: DocumentSigningOrder.SEQUENTIAL });
     mocks.findManyRecipients.mockResolvedValue([platform, applicant]);
+  });
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    'service-core-team-onboarding-intent-v1-123',
+    'service-core-team-onboarding-intent-v2-123',
+  ])(
+    'does not renew or send a reminder for %s even after a concurrent change',
+    async (externalId) => {
+      mocks.findEnvelope
+        .mockResolvedValueOnce(envelope)
+        .mockResolvedValueOnce({ ...envelope, externalId });
+      await expect(resend([applicant.id])).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+      expect(mocks.lockEnvelope).toHaveBeenCalledOnce();
+      expect(mocks.findMeta).not.toHaveBeenCalled();
+      expect(mocks.updateRecipients).not.toHaveBeenCalled();
+      expect(mocks.triggerJob).not.toHaveBeenCalled();
+      expect(mocks.sendMail).not.toHaveBeenCalled();
+    },
+  );
+
+  it('denies an unapproved reminder before changing recipient state', async () => {
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_MODE', 'strict');
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_SENDERS', '{"54":[9]}');
+    await expect(resend([applicant.id])).rejects.toMatchObject({ statusCode: 403 });
+    expect(mocks.lockEnvelope).not.toHaveBeenCalled();
+    expect(mocks.sendMail).not.toHaveBeenCalled();
   });
 
   it('rejects a request to remind Party A before Party B signs', async () => {
@@ -136,6 +171,8 @@ describe('resendDocument for formal onboarding', () => {
   });
 
   it.each([applicant, platform])('only mails the active signer $name', async (active) => {
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_MODE', 'strict');
+    vi.stubEnv('NEXT_PRIVATE_SIGNING_MAIL_SENDERS', '{"54":[10]}');
     if (active.id === platform.id) {
       mocks.findManyRecipients.mockResolvedValue([
         platform,
@@ -163,6 +200,32 @@ describe('resendDocument for formal onboarding', () => {
     ]);
 
     await expect(resend([platform.id])).rejects.toThrow('Only the current signing recipient');
+    expect(mocks.sendMail).not.toHaveBeenCalled();
+  });
+
+  it('retries an ordinary undelivered handoff through the worker without forcing email', async () => {
+    const active = { ...platform, sendStatus: SendStatus.NOT_SENT };
+    mocks.findEnvelope.mockResolvedValue({ ...envelope, externalId: null });
+    mocks.findManyRecipients.mockResolvedValue([active]);
+    mocks.findActive.mockResolvedValue(active);
+
+    await resend([active.id]);
+
+    expect(mocks.triggerJob).toHaveBeenCalledExactlyOnceWith({
+      name: 'send.signing.requested.email',
+      payload: { documentId: 42, recipientId: active.id, userId: 10, requestMetadata: {} },
+    });
+    expect(mocks.sendMail).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a later ordinary recipient before their turn', async () => {
+    mocks.findEnvelope.mockResolvedValue({ ...envelope, externalId: null });
+    mocks.findManyRecipients.mockResolvedValue([{ ...platform, sendStatus: SendStatus.NOT_SENT }]);
+    mocks.findActive.mockResolvedValue(applicant);
+
+    await expect(resend([platform.id])).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(mocks.updateRecipients).not.toHaveBeenCalled();
+    expect(mocks.triggerJob).not.toHaveBeenCalled();
     expect(mocks.sendMail).not.toHaveBeenCalled();
   });
 

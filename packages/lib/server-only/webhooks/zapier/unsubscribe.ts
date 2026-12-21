@@ -1,36 +1,42 @@
+import { z } from 'zod';
+
 import { prisma } from '@documenso/prisma';
 
-import { validateApiToken } from './validateApiToken';
+import { integrationAdminWhere } from '../../public-api/integration-access';
+import { assertWebhookDestination } from '../webhook-destination';
+import { authoriseZapierWebhook, zapierError } from './authorise-webhook';
 
 export const unsubscribeHandler = async (req: Request) => {
   try {
-    const authorization = req.headers.get('authorization');
-
-    if (!authorization) {
-      return new Response('Unauthorized', { status: 401 });
+    const actor = await authoriseZapierWebhook(req);
+    const input = z.object({ webhookId: z.string().min(1) }).safeParse(await req.json());
+    if (!input.success) {
+      return Response.json({ message: 'Invalid subscription' }, { status: 400 });
     }
 
-    const { webhookId } = await req.json();
-
-    const result = await validateApiToken({ authorization });
-
-    const deletedWebhook = await prisma.webhook.delete({
-      where: {
-        id: webhookId,
-        userId: result.userId ?? result.user.id,
-        teamId: result.teamId ?? undefined,
-      },
+    const where = {
+      id: input.data.webhookId,
+      ...actor,
+      secret: null,
+      team: integrationAdminWhere(actor),
+    };
+    const webhook = await prisma.webhook.findFirst({
+      where,
+      select: { webhookUrl: true },
     });
 
-    return Response.json(deletedWebhook);
-  } catch (err) {
-    console.error(err);
+    if (!webhook) {
+      return Response.json({ message: 'Subscription not found' }, { status: 404 });
+    }
 
-    return Response.json(
-      {
-        message: 'Internal Server Error',
-      },
-      { status: 500 },
-    );
+    assertWebhookDestination({ teamId: actor.teamId, url: webhook.webhookUrl, action: 'edit' });
+    const deleted = await prisma.webhook.delete({
+      where: { ...where, webhookUrl: webhook.webhookUrl },
+      select: { id: true },
+    });
+
+    return Response.json(deleted);
+  } catch (err) {
+    return zapierError(err);
   }
 };

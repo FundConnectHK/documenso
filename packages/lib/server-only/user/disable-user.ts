@@ -30,6 +30,8 @@ export const disableUser = async ({ id }: DisableUserOptions) => {
         data: { disabled: true },
       });
 
+      await tx.session.deleteMany({ where: { userId: id } });
+
       await tx.apiToken.updateMany({
         where: { userId: id },
         data: {

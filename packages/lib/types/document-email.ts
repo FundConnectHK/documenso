@@ -73,7 +73,7 @@ export const ZDocumentEmailSettingsSchema = z
 export type TDocumentEmailSettings = z.infer<typeof ZDocumentEmailSettingsSchema>;
 
 export const extractDerivedDocumentEmailSettings = (
-  documentMeta?: DocumentMeta | null,
+  documentMeta?: Pick<DocumentMeta, 'distributionMethod' | 'emailSettings'> | null,
 ): TDocumentEmailSettings => {
   const emailSettings = ZDocumentEmailSettingsSchema.parse(documentMeta?.emailSettings ?? {});
 

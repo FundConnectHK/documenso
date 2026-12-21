@@ -4,6 +4,7 @@ import { getOptionalSession } from '@documenso/auth/server/lib/utils/get-session
 import { getDocumentAndSenderByToken } from '@documenso/lib/server-only/document/get-document-by-token';
 import { getRecipientSignedPdfAccessState } from '@documenso/lib/server-only/document/recipient-signed-pdf-access';
 import { getFileServerSide } from '@documenso/lib/universal/upload/get-file.server';
+import { getPdfFileName } from '@documenso/lib/utils/pdf-filename';
 
 import type { Route } from './+types/download.$itemId';
 
@@ -36,7 +37,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   }
 
   const file = await getFileServerSide(item.documentData);
-  const filename = `${item.title.replace(/\.pdf$/i, '')}_signed.pdf`;
+  const filename = getPdfFileName(item.title, 'signed');
 
   return new Response(file, {
     headers: {

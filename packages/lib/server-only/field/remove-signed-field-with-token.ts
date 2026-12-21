@@ -6,7 +6,7 @@ import { createDocumentAuditLogData } from '@documenso/lib/utils/document-audit-
 import { assertRecipientNotExpired } from '@documenso/lib/utils/recipients';
 import { prisma } from '@documenso/prisma';
 
-import { assertOnboardingIntentFieldsRequireCompletion } from '../document/onboarding-intent-signing';
+import { assertSigningEnabled } from '../document/onboarding-intent-signing';
 import { withLockedSigningSession } from '../document/with-locked-signing-session';
 
 export type RemovedSignedFieldWithTokenOptions = {
@@ -56,7 +56,7 @@ export const removeSignedFieldWithToken = async ({
     throw new Error(`Document not found for field ${field.id}`);
   }
 
-  assertOnboardingIntentFieldsRequireCompletion(envelope);
+  assertSigningEnabled(envelope.externalId);
 
   if (envelope.status !== DocumentStatus.PENDING) {
     throw new Error(`Document ${envelope.id} must be pending`);
