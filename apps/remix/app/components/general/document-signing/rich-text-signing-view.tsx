@@ -4,19 +4,16 @@ import { Trans, useLingui } from '@lingui/react/macro';
 import { FieldType, RecipientRole } from '@prisma/client';
 import { Loader2, PenLineIcon } from 'lucide-react';
 
-import type { TFieldSignature } from '@documenso/lib/types/field';
-import type { TCheckboxFieldMeta } from '@documenso/lib/types/field-meta';
+import type { TFieldSignature, TFullFieldSchema } from '@documenso/lib/types/field';
+import { renderRichText } from '@documenso/lib/utils/render-rich-text';
 import { FRIENDLY_FIELD_TYPE } from '@documenso/ui/primitives/document-flow/types';
-import { SignatureRender } from '@documenso/ui/primitives/signature-pad/signature-render';
 import { useToast } from '@documenso/ui/primitives/use-toast';
 
 import { handleSignatureFieldClick } from '~/utils/field-signing/signature-field';
 
 import { useRequiredDocumentSigningAuthContext } from './document-signing-auth-provider';
 import { useRequiredEnvelopeSigningContext } from './envelope-signing-provider';
-
-const FIELD_PLACEHOLDER_REGEX = /\{\{field:([^}]+)\}\}/g;
-const RICH_TEXT_SIGN_FIELD_ATTR = 'data-rich-text-sign-field';
+import { InsertedSignature, type RichTextSignature } from './rich-text-signature';
 
 /**
  * Prisma `FieldType` enum declaration order — matches serialized numeric indices
@@ -37,8 +34,8 @@ const FIELD_TYPE_ENUM_ORDER: readonly FieldType[] = [
 ] as const;
 
 const coerceFieldType = (type: unknown): FieldType | undefined => {
-  if (typeof type === 'string' && (FIELD_TYPE_ENUM_ORDER as readonly string[]).includes(type)) {
-    return type as FieldType;
+  if (typeof type === 'string') {
+    return FIELD_TYPE_ENUM_ORDER.find((value) => value === type);
   }
 
   if (typeof type === 'number' && Number.isInteger(type)) {
@@ -48,13 +45,10 @@ const coerceFieldType = (type: unknown): FieldType | undefined => {
   return undefined;
 };
 
-type FieldWithSignature = TFieldSignature & {
+type FieldWithSignature = TFullFieldSchema & {
   recipientId: number;
   secondaryId?: string;
-  signature?: {
-    signatureImageAsBase64: string | null;
-    typedSignature: string | null;
-  } | null;
+  signature?: RichTextSignature | null;
 };
 
 export type RichTextSigningViewProps = {
@@ -62,126 +56,89 @@ export type RichTextSigningViewProps = {
   envelopeItemId: string;
 };
 
-const parseFieldPlaceholder = (value: string) => {
-  const colonIndex = value.indexOf(':');
-  if (colonIndex >= 0) {
-    const fieldIdPart = value.slice(0, colonIndex);
-    const optionIndex = parseInt(value.slice(colonIndex + 1), 10);
-    return {
-      fieldIdOrFormId: fieldIdPart,
-      optionIndex: Number.isNaN(optionIndex) ? undefined : optionIndex,
-    };
-  }
-  return { fieldIdOrFormId: value, optionIndex: undefined };
-};
+const fieldPlaceholder = (label: string) => (
+  <span className="my-0 inline rounded border border-dashed px-1 align-middle text-xs text-muted-foreground">
+    [{label}]
+  </span>
+);
 
-const escapeHtml = (value: string) =>
-  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const checkboxGlyph = (checked: boolean, key?: number) => (
+  <span
+    key={key}
+    className="my-0 inline align-middle text-base text-muted-foreground"
+    title={checked ? 'Checked' : 'Unchecked'}
+  >
+    {checked ? '☑' : '☐'}
+  </span>
+);
 
-const findFieldByPlaceholder = (
-  fieldIdOrFormId: string,
-  envelopeItemId: string,
-  allFields: FieldWithSignature[],
-) => {
-  const { fieldIdOrFormId: parsedFieldId } = parseFieldPlaceholder(fieldIdOrFormId);
-  const idNum = parseInt(parsedFieldId, 10);
-
-  return (
-    allFields.find(
-      (f) =>
-        f.envelopeItemId === envelopeItemId &&
-        (!Number.isNaN(idNum)
-          ? f.id === idNum
-          : f.secondaryId === parsedFieldId || String(f.id) === parsedFieldId),
-    ) ?? null
-  );
-};
-
-const renderInlineFieldPlaceholder = (label: string) =>
-  `<span class="my-0 inline align-middle rounded border border-dashed px-1 text-xs text-muted-foreground">[${escapeHtml(label)}]</span>`;
-
-const renderCheckboxGlyphHtml = (isChecked: boolean) => {
-  const symbol = isChecked ? '&#9745;' : '&#9744;';
-  const title = isChecked ? 'Checked' : 'Unchecked';
-  return `<span class="my-0 inline align-middle text-base text-muted-foreground" title="${title}">${symbol}</span>`;
-};
-
-type RenderFieldHtmlOptions = {
-  field: FieldWithSignature | null;
-  fieldIdOrFormId: string;
+type InlineFieldProps = {
+  field: FieldWithSignature;
   optionIndex?: number;
   fieldLabel: string;
   canSign: boolean;
   isSigning: boolean;
   signLabel: string;
+  onSign: () => void;
 };
 
-const renderFieldToHtml = ({
+const InlineField = ({
   field,
-  fieldIdOrFormId,
   optionIndex,
   fieldLabel,
   canSign,
   isSigning,
   signLabel,
-}: RenderFieldHtmlOptions) => {
-  if (!field) {
-    return renderInlineFieldPlaceholder(`field:${fieldIdOrFormId}`);
-  }
-
+  onSign,
+}: InlineFieldProps) => {
   const fieldType = coerceFieldType(field.type);
 
   if (fieldType === FieldType.CHECKBOX) {
-    const meta = (field as { fieldMeta: unknown }).fieldMeta as
-      | TCheckboxFieldMeta
-      | null
-      | undefined;
-    const values = meta?.values ?? [];
+    const values = field.fieldMeta?.type === 'checkbox' ? (field.fieldMeta.values ?? []) : [];
 
-    if (optionIndex !== undefined && optionIndex >= 0) {
-      const option = values[optionIndex];
-      return renderCheckboxGlyphHtml(Boolean(option?.checked));
+    if (optionIndex !== undefined) {
+      return checkboxGlyph(Boolean(values[optionIndex]?.checked));
     }
 
-    if (values.length > 0) {
-      return values
-        .map((opt, idx) => renderCheckboxGlyphHtml(Boolean(opt.checked ?? values[idx]?.checked)))
-        .join('');
-    }
-
-    return renderInlineFieldPlaceholder(fieldLabel);
+    return values.length > 0
+      ? values.map((option, index) => checkboxGlyph(Boolean(option.checked), index))
+      : fieldPlaceholder(fieldLabel);
   }
 
   if (fieldType === FieldType.SIGNATURE || fieldType === FieldType.FREE_SIGNATURE) {
-    if (field.inserted && field.signature) {
-      if (field.signature.signatureImageAsBase64) {
-        return `<span class="my-0 inline align-middle"><img src="${field.signature.signatureImageAsBase64}" alt="" class="inline max-h-10 max-w-[120px] align-middle object-contain" /></span>`;
-      }
-
-      if (field.signature.typedSignature) {
-        return `<span class="my-0 inline align-middle rounded bg-muted/30 px-1 py-0.5 text-sm italic">${escapeHtml(field.signature.typedSignature)}</span>`;
-      }
+    if (field.inserted) {
+      return <InsertedSignature signature={field.signature} />;
     }
 
     if (!canSign) {
-      return renderInlineFieldPlaceholder('Signature');
+      return fieldPlaceholder('Signature');
     }
 
-    if (isSigning) {
-      return `<button type="button" ${RICH_TEXT_SIGN_FIELD_ATTR}="${field.id}" class="my-0 inline-flex min-h-[28px] min-w-[72px] items-center justify-center gap-1 rounded border border-dashed border-border bg-muted/30 px-2 py-0.5 align-middle text-xs" disabled><span class="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent"></span></button>`;
-    }
-
-    return `<button type="button" ${RICH_TEXT_SIGN_FIELD_ATTR}="${field.id}" class="my-0 inline-flex min-h-[28px] min-w-[72px] cursor-pointer items-center justify-center gap-1 rounded border border-dashed border-border bg-muted/30 px-2 py-0.5 align-middle text-xs hover:bg-muted/50">✎ ${escapeHtml(signLabel)}</button>`;
+    return (
+      <button
+        type="button"
+        data-rich-text-sign-field={field.id}
+        className="my-0 inline-flex min-h-[28px] min-w-[72px] cursor-pointer items-center justify-center gap-1 rounded border border-dashed border-border bg-muted/30 px-2 py-0.5 align-middle text-xs hover:bg-muted/50"
+        disabled={isSigning}
+        onClick={(event) => {
+          event.preventDefault();
+          onSign();
+        }}
+      >
+        {isSigning ? <Loader2 className="h-3 w-3 animate-spin" /> : <>✎ {signLabel}</>}
+      </button>
+    );
   }
 
   if (field.inserted && field.customText) {
-    return `<span class="my-0 inline align-middle rounded bg-muted/30 px-1 py-0.5 text-sm">${escapeHtml(field.customText)}</span>`;
+    return (
+      <span className="my-0 inline rounded bg-muted/30 px-1 py-0.5 align-middle text-sm">
+        {field.customText}
+      </span>
+    );
   }
 
-  const meta = field.fieldMeta as { label?: string } | null | undefined;
-  const displayLabel = meta?.label?.trim() || field.customText?.trim() || fieldLabel;
-
-  return renderInlineFieldPlaceholder(displayLabel);
+  return fieldPlaceholder(field.fieldMeta?.label?.trim() || field.customText?.trim() || fieldLabel);
 };
 
 export const RichTextSigningView = ({
@@ -230,12 +187,13 @@ export const RichTextSigningView = ({
     [recipient.role, recipient.id, selectedAssistantRecipientFields],
   );
 
-  const allSignatureFields = recipientFieldsForItem.filter((f) => f.type === FieldType.SIGNATURE);
+  const allSignatureFields = recipientFieldsForItem.filter(
+    (field): field is FieldWithSignature & TFieldSignature => field.type === FieldType.SIGNATURE,
+  );
   const signatureFields = (() => {
-    const withRichTextSigningArea = allSignatureFields.filter((f) => {
-      const meta = f.fieldMeta as { richTextSigningArea?: boolean } | null | undefined;
-      return meta?.richTextSigningArea === true;
-    });
+    const withRichTextSigningArea = allSignatureFields.filter(
+      (field) => field.fieldMeta?.richTextSigningArea === true,
+    );
     return withRichTextSigningArea.length > 0 ? withRichTextSigningArea : allSignatureFields;
   })();
 
@@ -288,89 +246,60 @@ export const RichTextSigningView = ({
 
   const signLabel = t`Sign`;
 
-  const htmlWithInlineFields = useMemo(() => {
-    const content = richTextContent || '<p></p>';
+  const fieldsById = useMemo(() => {
+    const lookup = new Map<string, FieldWithSignature>();
 
-    if (!new RegExp(FIELD_PLACEHOLDER_REGEX.source).test(content)) {
-      return content;
+    for (const field of allFieldsForItem) {
+      lookup.set(String(field.id), field);
+
+      if (field.secondaryId) {
+        lookup.set(field.secondaryId, field);
+      }
     }
 
-    return content.replace(
-      new RegExp(FIELD_PLACEHOLDER_REGEX.source, 'g'),
-      (_, fieldIdOrFormId) => {
-        const { fieldIdOrFormId: parsedFieldId, optionIndex } =
-          parseFieldPlaceholder(fieldIdOrFormId);
-        const field = findFieldByPlaceholder(parsedFieldId, envelopeItemId, allFieldsForItem);
-        const fieldType = coerceFieldType(field?.type);
-        const fieldLabel = fieldType ? t(FRIENDLY_FIELD_TYPE[fieldType]) : parsedFieldId;
+    return lookup;
+  }, [allFieldsForItem]);
 
-        return renderFieldToHtml({
-          field,
-          fieldIdOrFormId,
-          optionIndex,
-          fieldLabel,
-          canSign: field ? canSignField(field) : false,
-          isSigning: field ? signingFieldId === field.id : false,
-          signLabel,
-        });
-      },
+  const inlineFieldIds = new Set<number>();
+  const content = renderRichText(richTextContent, ({ id, optionIndex }) => {
+    const field = fieldsById.get(id);
+
+    if (!field) {
+      return fieldPlaceholder(`field:${id}`);
+    }
+
+    inlineFieldIds.add(field.id);
+    const fieldType = coerceFieldType(field.type);
+
+    return (
+      <InlineField
+        field={field}
+        optionIndex={optionIndex}
+        fieldLabel={fieldType ? t(FRIENDLY_FIELD_TYPE[fieldType]) : id}
+        canSign={canSignField(field)}
+        isSigning={signingFieldId === field.id}
+        signLabel={signLabel}
+        onSign={() => {
+          if (field.type === FieldType.SIGNATURE) {
+            void handleSignClick(field);
+          }
+        }}
+      />
     );
-  }, [
-    richTextContent,
-    envelopeItemId,
-    allFieldsForItem,
-    canSignField,
-    signingFieldId,
-    signLabel,
-    t,
-  ]);
-
-  const handleRichTextContentClick = (event: React.MouseEvent<HTMLDivElement>) => {
-    const target = (event.target as HTMLElement).closest(`[${RICH_TEXT_SIGN_FIELD_ATTR}]`);
-
-    if (!target) {
-      return;
-    }
-
-    const fieldId = Number(target.getAttribute(RICH_TEXT_SIGN_FIELD_ATTR));
-
-    if (Number.isNaN(fieldId)) {
-      return;
-    }
-
-    const field = allFieldsForItem.find((f) => f.id === fieldId);
-
-    if (!field || !canSignField(field)) {
-      return;
-    }
-
-    void handleSignClick(field as TFieldSignature);
-  };
-
-  const signatureFieldsNeedingBar = useMemo(() => {
-    const content = richTextContent || '';
-    return signatureFields.filter((f) => {
-      const byId = content.includes(`{{field:${f.id}}}`);
-      const bySecondaryId =
-        'secondaryId' in f && typeof f.secondaryId === 'string'
-          ? content.includes(`{{field:${f.secondaryId}}}`)
-          : false;
-      return !byId && !bySecondaryId;
-    });
-  }, [richTextContent, signatureFields]);
+  });
+  const signatureFieldsNeedingBar = signatureFields.filter(
+    (field) => !inlineFieldIds.has(field.id),
+  );
 
   return (
     <div className="flex w-full max-w-3xl flex-col pb-32 lg:pb-0">
-      <div
-        className="max-w-none rounded-lg border border-border bg-background p-6 text-foreground [&_blockquote]:border-l-4 [&_blockquote]:border-muted [&_blockquote]:pl-4 [&_blockquote]:italic [&_blockquote]:text-muted-foreground [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:mb-2 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-input [&_td]:px-3 [&_td]:py-2 [&_th]:border [&_th]:border-input [&_th]:bg-muted/50 [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:font-medium [&_tr]:border-b [&_tr]:border-input [&_u]:underline [&_ul]:list-disc [&_ul]:pl-6"
-        dangerouslySetInnerHTML={{ __html: htmlWithInlineFields }}
-        onClick={handleRichTextContentClick}
-      />
+      <div className="max-w-none rounded-lg border border-border bg-background p-6 text-foreground [&_blockquote]:border-l-4 [&_blockquote]:border-muted [&_blockquote]:pl-4 [&_blockquote]:italic [&_blockquote]:text-muted-foreground [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:mb-2 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-input [&_td]:px-3 [&_td]:py-2 [&_th]:border [&_th]:border-input [&_th]:bg-muted/50 [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:font-medium [&_tr]:border-b [&_tr]:border-input [&_u]:underline [&_ul]:list-disc [&_ul]:pl-6">
+        {content}
+      </div>
 
       {signatureFieldsNeedingBar.length > 0 && (
         <div className="mt-6 space-y-4">
           {signatureFieldsNeedingBar.map((field) => {
-            const fieldWithSignature = field as FieldWithSignature;
             const isFieldSigning = signingFieldId === field.id;
             return (
               <div
@@ -383,37 +312,20 @@ export const RichTextSigningView = ({
                   </div>
                 )}
                 <div className="mb-2 text-xs text-muted-foreground">
-                  {(
-                    field.fieldMeta as { richTextSigningAreaLabel?: string } | null
-                  )?.richTextSigningAreaLabel?.trim() ||
+                  {field.fieldMeta?.richTextSigningAreaLabel?.trim() ||
                     field.customText?.trim() ||
                     t`Signature`}
                 </div>
-                {field.inserted && fieldWithSignature.signature ? (
-                  <button
-                    type="button"
-                    onClick={async () => handleSignClick(fieldWithSignature as TFieldSignature)}
+                {field.inserted ? (
+                  <InsertedSignature
+                    signature={field.signature}
                     disabled={isFieldSigning}
-                    className="flex h-24 w-full items-center justify-center rounded-md border border-transparent transition-colors hover:border-border hover:bg-muted/30 disabled:cursor-not-allowed disabled:opacity-50"
-                    title={t`Click to remove signature`}
-                  >
-                    {fieldWithSignature.signature.signatureImageAsBase64 ? (
-                      <img
-                        src={fieldWithSignature.signature.signatureImageAsBase64}
-                        alt=""
-                        className="max-h-20 max-w-full object-contain"
-                      />
-                    ) : fieldWithSignature.signature.typedSignature ? (
-                      <SignatureRender
-                        value={fieldWithSignature.signature.typedSignature}
-                        className="h-20 w-full"
-                      />
-                    ) : null}
-                  </button>
+                    onRemove={() => void handleSignClick(field)}
+                  />
                 ) : (
                   <button
                     type="button"
-                    onClick={async () => handleSignClick(fieldWithSignature as TFieldSignature)}
+                    onClick={async () => handleSignClick(field)}
                     disabled={isFieldSigning}
                     className="flex h-24 w-full flex-col items-center justify-center gap-2 rounded-md border border-dashed border-border bg-white transition-colors hover:bg-muted/50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
